@@ -1,11 +1,15 @@
-# Windows desktop preview validation — 2026-10-16
+# Initial Windows desktop validation — 2026-10-16
 
-This records the initial preview checks. Subsequent native picker, large-file,
-AWS transfer, x64 smoke-test, and signing timing results are documented in
-[the 2026-10-17 investigation](windows-folder-upload-fix.md). The limitations
-below describe the initial validation date, not all current implementation work.
+The Windows desktop edition is stable for ARM64 and x64 as of
+[Harbor v1.1.0](https://github.com/johndauphine/harbor/releases/tag/v1.1.0).
+See the [Windows desktop guide](../README.md#windows-desktop-edition) for
+downloads and [release guide](../RELEASE.md#candidate-platform-scope) for
+current validation limits.
 
-This is post-v1.0.0 development on `codex/windows-wails`, with no merge or release.
+The results and limitations below describe the initial checks on
+`codex/windows-wails` on October 16, 2026, before the desktop edition shipped.
+The [October 17 investigation](windows-folder-upload-fix.md) records follow-up
+tests of native pickers, large files, AWS transfers, x64 startup, and signing timing.
 
 ## Design and setup
 
@@ -53,8 +57,8 @@ This is post-v1.0.0 development on `codex/windows-wails`, with no merge or relea
   Manager end-to-end desktop interaction, and large-file WebView2 staging have
   not been validated. Existing backend tests are evidence for the reused engine,
   not complete coverage of every WebView2 transport condition.
-- Windows ARM64 was exercised natively. The packaged x64 executable was also
-  exercised under Windows ARM64 emulation; native x64 hardware remains untested.
+- Windows ARM64 was exercised natively. The packaged x64 executable ran under
+  x64 emulation on Windows ARM64. These checks did not cover native x64 hardware.
 - Race-detector checks were not run locally; the existing x64 CI job retains
   its race checks. Updated CI has not been executed remotely in this task.
 - macOS desktop integration, native OS file dialogs, installers and signing

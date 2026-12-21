@@ -1,6 +1,8 @@
 # Building and distributing Harbor
 
-The current workflow produces **unsigned development artifacts**. It does not create tags, publish GitHub releases, sign executables, or submit software for notarization. A public release remains a separate, deliberate step after the checks pass.
+[Harbor v1.1.0](https://github.com/johndauphine/harbor/releases/tag/v1.1.0) ships four browser archives and two stable Windows desktop ZIPs. All six are unsigned.
+
+The CI workflow produces **unsigned development artifacts** for the browser edition. It does not create tags, publish GitHub releases, sign executables, or submit software for notarization. A public release remains a separate, deliberate step after the checks pass.
 
 ## Local checks and builds
 
@@ -21,14 +23,16 @@ GOOS=windows GOARCH=arm64 CGO_ENABLED=0 govulncheck ./...
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 govulncheck ./...
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 govulncheck ./...
 
-# The desktop preview also links Wails and its dependencies.
+# The Windows desktop edition also links Wails and its dependencies.
 GOOS=windows GOARCH=arm64 CGO_ENABLED=0 govulncheck -tags desktop,production ./...
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 govulncheck -tags desktop,production ./...
 ```
 
 The Go bin directory must be on your PATH for `govulncheck`. Set `HARBOR_TEST_CHROMIUM` to the installed Chromium/Chrome executable to require native browser coverage. Without a detected browser, that test skips; a skipped check is not a browser pass. CI requires the browser check on Linux and native Windows x64, using Chrome or Edge with a disposable browser profile and mocked storage calls.
 
-From a clean checkout, prepare an explicitly named candidate without creating a tag or publishing anything:
+### Browser packages
+
+From a clean checkout, prepare a browser candidate without creating a tag or publishing anything.
 
 ```sh
 python3 scripts/package_release.py --version v0.1.0-rc.1 --output dist
@@ -36,7 +40,19 @@ python3 scripts/package_release.py --version v0.1.0-rc.1 --output dist
 
 Choose the version for the candidate being evaluated. The script rejects modified source for candidate and release labels. Developers may use `--version development-local --allow-dirty`; those archives explicitly record the modified-source state. The script builds all four targets with embedded version labels, normalizes archive timestamps/ownership/permissions, includes build metadata and a short startup guide, and writes checksums. Repeated packaging with the same source, compiler, Python/compression runtime and options is repeatable. Signing/timestamping changes the final bytes.
 
-Each archive contains only the executable, `README.txt`, `UPGRADE.md`, `build-info.json`, Harbor's Apache 2.0 `LICENSE`, and `THIRD_PARTY_NOTICES.txt`. No settings, credentials, caches, session URLs or test data are included. `--version` reports the label, Git revision, toolchain and target. CI uses a development revision label and uploads the archives as workflow artifacts; it does not publish releases.
+Each archive contains only the executable, `README.txt`, `UPGRADE.md`, `build-info.json`, Harbor's Apache 2.0 `LICENSE`, and `THIRD_PARTY_NOTICES.txt`. No settings, credentials, caches, session URLs or test data are included. `--version` reports the label, Git revision, toolchain and target.
+
+### Windows desktop packages
+
+Build the Windows desktop edition separately with [Wails](README.md#windows-desktop-development). The browser packaging script does not create desktop ZIPs. For v1.1.0, the ARM64 and x64 packages are `harbor-v1.1.0-desktop-windows-arm64.zip` and `harbor-v1.1.0-desktop-windows-amd64.zip`.
+
+Use the same clean source revision and release version for both editions.
+
+1. In the release copy of `wails.json`, set `info.productVersion` to the numeric version, such as `1.1.0` for `v1.1.0`, and replace the development comment in `info.comments` with `Harbor for Windows`. In `build/windows/info.json`, include both fixed and string values for the Windows file and product versions.
+2. For each desktop build, pass the flags from `release_ldflags` in [the packaging script](scripts/package_release.py) to Wails via `-ldflags`. They set `main.version`, `main.releaseRevision`, and `main.releaseModified` for `--version`.
+3. Check the executable's `--version` output and Windows file properties against `build-info.json`. Package `harbor-desktop.exe` with the same five supporting files listed above and include the WebView2 Runtime requirement in `README.txt`.
+
+Verify the desktop window separately from the browser startup checks. Record which tests ran on native hardware and which used emulation. After packaging both editions, generate a single `SHA256SUMS` covering all six final archives.
 
 ## Preserving dependency notices
 
@@ -53,7 +69,7 @@ Review and commit the generated changes. CI and the packaging command check for 
 
 ## Checksums, extraction and smoke checks
 
-The output consists of a macOS `.tar.gz`, two Windows `.zip` files, a Linux x64 `.tar.gz`, and `SHA256SUMS`. The tar archive preserves the macOS executable permission even when downloaded inside a GitHub Actions artifact. Extract the platform archive itself before running Harbor.
+The browser packaging script produces a macOS `.tar.gz`, two Windows `.zip` files, a Linux x64 `.tar.gz`, and a browser-only `SHA256SUMS`. The tar archive preserves the macOS executable permission even when downloaded inside a GitHub Actions artifact. Extract the platform archive itself before running Harbor.
 
 On macOS, verify the archives before extraction:
 
@@ -64,7 +80,7 @@ tar -xzf dist/harbor-v0.1.0-rc.1-darwin-arm64.tar.gz -C /path/to/empty/folder
 
 On Linux, substitute `sha256sum` for `shasum -a 256`. On Windows, compare `Get-FileHash -Algorithm SHA256 .\dist\harbor-v0.1.0-rc.1-windows-amd64.zip` with the manifest, then use `Expand-Archive` to extract the ZIP into an empty folder. Checksums detect changed files; they do not authenticate the publisher when the archive and manifest come from the same untrusted source.
 
-The native smoke checker verifies the checksum, extracts into a temporary directory, checks version/target metadata, starts Harbor with a fresh explicit database and isolated home/cache, fetches the embedded browser page, and checks graceful shutdown. It creates no storage connection and uses no cloud credentials:
+The native smoke checker tests browser archives. It verifies the checksum, extracts into a temporary directory, checks version and target metadata, starts Harbor with a fresh explicit database and isolated home and cache, fetches the embedded browser page, and checks graceful shutdown. It creates no storage connection and uses no cloud credentials.
 
 ```sh
 python3 scripts/check_archive.py dist/harbor-v0.1.0-rc.1-darwin-arm64.tar.gz
@@ -77,18 +93,20 @@ Use `python scripts/check_archive.py dist\harbor-v0.1.0-rc.1-windows-amd64.zip` 
 | Archive | Intended platform | Current evidence and remaining scope |
 | --- | --- | --- |
 | `darwin-arm64.tar.gz` | Apple Silicon macOS | Local Safari/Chrome application checks; native archive extraction/startup checks must pass for each candidate. |
-| `windows-arm64.zip` | Windows 11 ARM64 | Earlier Edge application checks in the Parallels Windows ARM VM; repeat against the final candidate archive. |
-| `windows-amd64.zip` | Windows 11 x64 | Native hosted backend and Chrome/Edge mocked-browser regressions; full native x64 real-storage file workflows remain a release-validation task. |
+| `windows-arm64.zip` | Windows 11 ARM64, browser | The v1.1.0 browser archive passed native startup, page-load, and shutdown checks. Repeat for each candidate. |
+| `windows-amd64.zip` | Windows 11 x64, browser | Hosted CI runs native backend tests and Chrome/Edge regressions with mocked storage. Verify the final archive separately. |
+| `desktop-windows-arm64.zip` | Windows 11 ARM64, desktop | Native testing covered window placement, file dialogs, and transfers against local MinIO. |
+| `desktop-windows-amd64.zip` | Windows 11 x64, desktop | The v1.1.0 executable passed a version check under x64 emulation on Windows ARM64. Real-storage desktop workflows on native x64 remain unverified. |
 | `linux-amd64.tar.gz` | Linux x64 desktop | Native hosted backend, mocked-browser and archive startup tests; interactive desktop and real Secret Service integration remain unverified. |
 
-Intel macOS and Linux ARM64 executables are not included. Linux x64 packaging is supported; an unlocked Secret Service login keyring, user D-Bus session and system CA certificates are required. `xdg-open` is optional when using `--no-browser`. Full interactive Linux desktop/keyring coverage is not yet established. No minimum macOS version or Windows version below Windows 11 has been established. ARM emulation checks do not establish native x64 browser coverage. State these limits alongside a candidate rather than implying wider compatibility.
+Intel macOS and Linux ARM64 executables are not included. Linux x64 packages require an unlocked Secret Service login keyring, user D-Bus session and system CA certificates. `xdg-open` is optional when using `--no-browser`. Full interactive Linux desktop/keyring coverage is not yet established. No minimum macOS version or Windows version below Windows 11 has been established. Report x64 emulation on Windows ARM64 separately from tests on native x64 hardware. State these limits alongside each candidate.
 
 ## Release-candidate checklist
 
 - [ ] Choose a clean source revision and candidate version; all CI jobs pass on that exact revision.
 - [ ] Run module verification, race tests, vet, frontend/native-browser tests and a fresh vulnerability audit for every shipped target.
-- [ ] Produce archives with the packaging script; confirm archive checksums, embedded revision/version, member list and executable permissions. Run packaging regressions with `python3 -m unittest discover -s scripts -p 'test_*.py'`.
-- [ ] Run `check_archive.py` on native macOS ARM64, Windows ARM64 and Windows x64 using the actual candidate downloads.
+- [ ] Package the four browser archives and two Windows desktop ZIPs. Confirm the combined checksums, embedded revision and version, member list, and executable permissions. Run packaging regressions with `python3 -m unittest discover -s scripts -p 'test_*.py'`.
+- [ ] Run `check_archive.py` on native macOS ARM64, Windows ARM64 and Windows x64 using the actual browser candidate downloads. Check the Windows desktop builds separately and record any limits on native testing.
 - [ ] Verify browsing, navigation, file dialogs, upload/download content, cancellation/retry, credential edits, deletion safeguards and graceful shutdown in a browser on each supported platform using disposable data. Record OS/browser versions and any emulation.
 - [ ] Review upgrades using a backed-up disposable configuration and ensure existing saved connections still work; confirm no test settings or credentials are packaged.
 - [ ] Resolve remaining functional defects; document user-visible limitations and agreed support scope. Include the selected Apache 2.0 LICENSE file in every public archive.
