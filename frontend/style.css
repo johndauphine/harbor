@@ -485,6 +485,19 @@ th[aria-sort=descending] button::after { content:'↓';color:var(--blue); }
 #message.status-warning { color:var(--warning-text);background:var(--warning-bg); }
 #sort-scope { margin-right:10px; }
 
+@media(width > 720px) {
+  /* Fit the toolbar, both input bars, the file list and two rows of actions. */
+  body:has(#path-bar:not([hidden]) + #object-search-form:not([hidden])) {
+    grid-template-rows:auto auto minmax(220px,1fr) auto auto;
+  }
+  /* In short windows shrink the open panel before scrolling the page.
+     Keep space for its tabs, column headings, a task and the filters. */
+  @supports selector(details::details-content) {
+    #transfer-panel[open] { display:flex;flex-direction:column;min-height:136px; }
+    #transfer-panel[open]::details-content { display:contents; }
+    #tasks-view { min-height:0; }
+  }
+}
 @media(max-width:1000px) {
   .object-actions button { font-size:12px;gap:3px;padding-inline:4px; }
   .counts { font-size:11px; }

@@ -271,6 +271,24 @@ async function exerciseWorkspace(document, fixture, check) {
  closeBar('search-toggle');
  get('edit-path').click();
  check(document.activeElement === get('path'), 'Path completion is reachable');
+ // Keep the file actions above the dock even when the counts wrap and
+ // both input bars are open in a short window.
+ get('search-toggle').click();
+ document.body.style.height = '450px';
+ for (const width of [800, 1152]) {
+  document.body.style.width = width + 'px';
+  const actions = get('upload').closest('.object-actions').getBoundingClientRect();
+  const dock = get('transfer-panel').getBoundingClientRect();
+  check(actions.bottom <= dock.top + 0.5, 'Tasks must not cover file actions at ' + width + ' × 450');
+  check(dock.bottom <= document.body.getBoundingClientRect().bottom + 0.5, 'Tasks fit in the short window');
+  for (const id of ['object-count', 'selection-count']) {
+   const count = get(id).getBoundingClientRect();
+   check(count.width && count.bottom <= dock.top, id + ' stays visible at ' + width + ' × 450');
+  }
+  check(get('task-filters').getBoundingClientRect().bottom <= dock.bottom + 0.5, 'Task filters fit in the dock');
+ }
+ document.body.style.width = document.body.style.height = '';
+ closeBar('search-toggle');
  closeBar('edit-path');
  const filesMenu = command('upload').closest('details').querySelector('summary');
  filesMenu.click(); command('upload').focus();
