@@ -4,7 +4,7 @@ The current workflow produces **unsigned development artifacts**. It does not cr
 
 ## Local checks and builds
 
-Use **Go 1.26.12** to match `go.mod`, CI, and the generated third-party notices. Run the vulnerability checks for all four distribution targets before each release. Results depend on the toolchain and advisory database at the time of the scan.
+Use **Go 1.26.12** to match `go.mod`, CI, and the generated third-party notices. Check all four distribution targets and both Windows desktop builds for vulnerabilities before each release. Results depend on the toolchain and advisory database at the time of the scan.
 
 Build from a known, clean Git revision. These commands use a macOS or Linux shell; race tests also require the platform's C compiler. Node 24 and Chromium are test dependencies, not application runtime dependencies.
 
@@ -20,6 +20,10 @@ GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 govulncheck ./...
 GOOS=windows GOARCH=arm64 CGO_ENABLED=0 govulncheck ./...
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 govulncheck ./...
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 govulncheck ./...
+
+# The desktop preview also links Wails and its dependencies.
+GOOS=windows GOARCH=arm64 CGO_ENABLED=0 govulncheck -tags desktop,production ./...
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 govulncheck -tags desktop,production ./...
 ```
 
 The Go bin directory must be on your PATH for `govulncheck`. Set `HARBOR_TEST_CHROMIUM` to the installed Chromium/Chrome executable to require native browser coverage. Without a detected browser, that test skips; a skipped check is not a browser pass. CI requires the browser check on Linux and native Windows x64, using Chrome or Edge with a disposable browser profile and mocked storage calls.

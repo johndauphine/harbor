@@ -49,9 +49,9 @@ Runtime dependency modules:
   github.com/wailsapp/mimetype v1.4.1
   github.com/wailsapp/wails/v2 v2.15.0
   github.com/zalando/go-keyring v0.2.8
-  golang.org/x/net v0.56.0
-  golang.org/x/sys v0.48.0
-  golang.org/x/text v0.39.0
+  golang.org/x/net v0.62.0
+  golang.org/x/sys v0.49.0
+  golang.org/x/text v0.43.0
   modernc.org/libc v1.77.1
   modernc.org/mathutil v1.7.1
   modernc.org/memory v1.12.1
@@ -5734,7 +5734,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-Component: golang.org/x/net v0.56.0
+Component: golang.org/x/net v0.62.0
 Upstream file: LICENSE
 ==============================================================================
 
@@ -5767,7 +5767,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-Component: golang.org/x/net v0.56.0
+Component: golang.org/x/net v0.62.0
 Upstream file: PATENTS
 ==============================================================================
 
@@ -5795,7 +5795,7 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 
 ==============================================================================
-Component: golang.org/x/sys v0.48.0
+Component: golang.org/x/sys v0.49.0
 Upstream file: LICENSE
 ==============================================================================
 
@@ -5828,7 +5828,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-Component: golang.org/x/sys v0.48.0
+Component: golang.org/x/sys v0.49.0
 Upstream file: PATENTS
 ==============================================================================
 
@@ -5856,7 +5856,7 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 
 ==============================================================================
-Component: golang.org/x/text v0.39.0
+Component: golang.org/x/text v0.43.0
 Upstream file: LICENSE
 ==============================================================================
 
@@ -5889,7 +5889,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-Component: golang.org/x/text v0.39.0
+Component: golang.org/x/text v0.43.0
 Upstream file: PATENTS
 ==============================================================================
 
