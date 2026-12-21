@@ -129,7 +129,7 @@ workspaceUI = (() => {
     // A user may have focused or scrolled to an ancestor while loading.
     if (!navigation) {
       if (locationEnd <= previousEnd || locationBar.scrollLeft < previousEnd - 1) return;
-      if (locationBar.contains(document.activeElement) && document.activeElement !== locationBar.lastElementChild) return;
+      if (locationBar.querySelector('.breadcrumb:not(.current):focus')) return;
     }
     locationBar.scrollLeft = locationEnd;
   }

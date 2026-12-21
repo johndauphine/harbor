@@ -76,9 +76,10 @@ async function browse(append=false,options={}){
  const previousObjects=append?objects.slice():[],token=append?next:'';
  const request=++browseRequest,target=Object.freeze({ProfileID:profile,Bucket:bucket,Prefix:prefix,Filter:objectFilter,Connection:connectionRequest});
  if(!previousContext)clearListing('loading');else listingState='loading';
+ const canBrowse=target.ProfileID&&target.Bucket;
+ if(!options.quiet)message(canBrowse?'Loading…':'Choose a bucket first');
  $('path').value=target.Prefix;$('path').placeholder='Bucket root';updateWorkspace();renderBreadcrumbs();$('more').disabled=true;
- if(!target.ProfileID||!target.Bucket){clearListing();if(!options.quiet)message('Choose a bucket first');return false}
- if(!options.quiet)message('Loading…');
+ if(!canBrowse){clearListing();return false}
  let page;try{page=await api('browse',{ProfileID:target.ProfileID,Bucket:target.Bucket,Prefix:target.Prefix+target.Filter,Token:token,...(append?{ConnectionIdentity:previousContext.ConnectionIdentity}:{})});if(!page.ConnectionIdentity||append&&page.ConnectionIdentity!==previousContext.ConnectionIdentity)throw Error('Connection changed; refresh and review the listing again')}
  catch(e){if(request!==browseRequest||!currentListing(target))return false;if(previousContext===listingContext&&currentListing(previousContext)){listingState='ready';$('more').disabled=false}else clearListing('error');throw e}
  if(request!==browseRequest||!currentListing(target))return false;

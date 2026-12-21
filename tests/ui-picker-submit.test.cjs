@@ -323,24 +323,33 @@ async function exerciseWorkspace(document, fixture, check) {
  };
  for (let i = 0; i < 60 && !currentFolderVisible(); i++) await new Promise(resolve => setTimeout(resolve, 16));
  check(currentFolderVisible(), 'Current folder stays in view on deep navigation');
- // A user can move back along the path while the new listing is loading.
- for (const focusAncestor of [true, false]) {
+ // A new listing can narrow the path while a user is navigating it.
+ // Firefox can focus the scrollable bar itself as well as its links.
+ for (const mode of ['ancestor', 'manual', 'bar']) {
   const release = fixture.holdLocation('browse');
   get('path').value += 'deeper/';
   get('go').click(); await settle();
   const ancestor = bar.firstElementChild;
-  if (focusAncestor) {
+  if (mode === 'ancestor') {
    ancestor.focus();
    ancestor.scrollIntoView({block:'nearest', inline:'nearest'});
-  } else bar.scrollLeft = 40;
+  } else if (mode === 'manual') bar.scrollLeft = 40;
+  else {
+   bar.tabIndex = 0;
+   bar.focus({preventScroll:true});
+  }
   const left = bar.scrollLeft;
-  check(!currentFolderVisible(), 'Moved away from the end of the path while loading');
+  check(currentFolderVisible() === (mode === 'bar'), 'Initial breadcrumb position for ' + mode);
+  bar.style.maxWidth = '240px';
   release(); await settle();
   check(get('objects').rows.length && get('message').textContent.includes(get('path').value), 'Delayed listing finished');
-  if (focusAncestor) {
+  if (mode === 'ancestor') {
    const link = ancestor.getBoundingClientRect(), bounds = bar.getBoundingClientRect();
    check(document.activeElement === ancestor && link.left >= bounds.left - 1 && link.right <= bounds.right + 1, 'Loading keeps the focused ancestor visible');
-  } else check(Math.abs(bar.scrollLeft - left) <= 1, 'Loading preserves manual breadcrumb scrolling');
+  } else if (mode === 'manual') check(Math.abs(bar.scrollLeft - left) <= 1, 'Loading preserves manual breadcrumb scrolling');
+  else check(document.activeElement === bar && currentFolderVisible(), 'Focused path bar follows the current folder');
+  bar.style.maxWidth = '';
+  bar.removeAttribute('tabindex');
  }
  get('path').value = ''; get('go').click(); await settle();
  closeBar('edit-path');
