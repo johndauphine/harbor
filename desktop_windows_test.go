@@ -26,6 +26,7 @@ import (
 	"github.com/go-ole/go-ole"
 	"github.com/wailsapp/wails/v2"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	"golang.org/x/sys/windows"
 )
 
 // This opt-in test opens a real WebView2 window and exercises the embedded
@@ -189,7 +190,25 @@ func TestDesktopWindowSmoke(t *testing.T) {
 			wailsruntime.Quit(ctx)
 		}()
 	}
+	showWindow := opts.OnDomReady
 	opts.OnDomReady = func(ctx context.Context) {
+		showWindow(ctx)
+		// Wails schedules WindowShow on the UI thread. Checking the saved
+		// rectangle alone would also pass for a window that never appeared.
+		h := harborWindow()
+		deadline := time.Now().Add(5 * time.Second)
+		for !windows.IsWindowVisible(windows.HWND(h)) && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		work, ok := windowWorkspace(h)
+		position := readWindowPreference()
+		r := position.Normal
+		if !windows.IsWindowVisible(windows.HWND(h)) || !wailsruntime.WindowIsNormal(ctx) || !ok ||
+			!position.valid() || r.Left < work.Left || r.Top < work.Top || r.Right > work.Right || r.Bottom > work.Bottom {
+			result <- fmt.Sprintf("expected visible normal window %+v inside work area %+v", r, work)
+			ready <- struct{}{}
+			return
+		}
 		wailsruntime.WindowExecJS(ctx, `const fixture=`+string(fixtureJSON)+`; (async()=>{
  let result='ok';
  try {
@@ -239,6 +258,9 @@ func TestDesktopWindowSmoke(t *testing.T) {
 	close(closed)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if p := app.loadWindowPreference(); !p.valid() {
+		t.Fatal("Desktop quit did not save a valid restore rectangle")
 	}
 	select {
 	case value := <-result:

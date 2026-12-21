@@ -46,7 +46,13 @@ system title-bar appearance, and the existing light/dark Harbor workspace.
 Windows ARM64 and x64 builds require the Microsoft Edge WebView2 Runtime.
 macOS desktop integration is a later target.
 
-With Go 1.26.9 or newer on PATH, build from PowerShell:
+On Windows, Harbor fits the window to the usable desktop on first launch.
+Closing Harbor normally saves the window's position, size and maximized state
+in the selected settings database. On the next launch Harbor adjusts the
+saved bounds to the available display and scaling so the title bar stays
+in reach. A minimized window reopens at its normal size.
+
+To build from PowerShell, put Go 1.26.12 or newer on PATH.
 
 ```powershell
 go run github.com/wailsapp/wails/v2/cmd/wails@v2.15.0 build -platform windows/arm64 -tags desktop -s -skipbindings -webview2 error
@@ -93,21 +99,23 @@ desktop behavior remain future validation/work.
 
 ### Browser development
 
-Requires Go 1.26.9 or newer; use the patched version recorded in `go.mod`. Run `go test ./...` then `go run .`. Harbor opens your default browser automatically. The session URL is also printed as a fallback; keep it private. Use `--no-browser` for unattended startup or to open the URL yourself. Stop with Ctrl+C. Browser builds do not require Node, WebView2, or a separate server; Wails is compiled only for Windows builds with the `desktop` tag.
+Use Go 1.26.12 or newer as required by `go.mod`. Run `go test ./...` then `go run .`. Harbor opens your default browser automatically. The session URL is also printed as a fallback; keep it private. Use `--no-browser` for unattended startup or to open the URL yourself. Stop with Ctrl+C. Browser builds do not require Node, WebView2, or a separate server; Wails is compiled only for Windows builds with the `desktop` tag.
 
 Build: `go build -o harbor .`. Cross-build Windows with `GOOS=windows GOARCH=arm64 go build -o harbor.exe .` (or `amd64`).
 
 ## Workspace UI
 
-The compact light interface keeps connections and buckets in the sidebar, exact-prefix navigation above the object table, and full selection metadata behind a disclosure below it. Long keys remain available in tooltips and the metadata inspector. Folder navigation and file selection use native keyboard controls. Scoped actions remain disabled until a connection or bucket is selected.
+Choose a saved connection in the left pane or under **Accounts**. The bucket list appears on the left. Select a bucket to see files on the right. Use the pencil beside the breadcrumbs to enter an exact path, or the magnifying glass to find names by prefix. A highlighted search button marks an active filter. Use Clear to remove it. Upload, Download, Delete, New Folder and Refresh sit below the file list. Menu commands open the same review dialogs as their toolbar counterparts.
 
-Use the Appearance selector in the header to choose System, Light or Dark. System follows the operating system's appearance, including live changes. Dark appearance covers navigation, tables, dialogs, form controls and transfer status. The choice is applied before the page paints and saved in this browser for the current local address; a new server port may use System again. Appearance controls still work if browser storage is unavailable.
+**Tasks** opens across the bottom. Filter transfers by status or choose All. Speed estimates use changes between progress updates and disappear after a failed update or five seconds without a sample. An upload can still be awaiting storage confirmation after Harbor has read all bytes. **Properties** shows the full key, size, bucket, ETag and storage class of a selected object. In Properties and the delete review, colored brackets mark the boundaries of keys with leading, trailing or repeated spaces. Copying the key preserves its original text. Use the chevron to collapse the panel. New work and failures reopen Tasks and bring the relevant row into view.
+
+Use **View → Appearance** to choose System, Light or Dark. System follows the operating system's appearance. The preference is saved in this browser for the current local address, so a new port may start in System mode. Transfer tuning is under **Tools → Transfer performance**.
 
 The Upload workspace follows the S3 console's review flow: **Add files**, **Add folder**, or drop files/folders; inspect the file table and exact `s3://` destination, remove unwanted selections, then choose **Upload**. Folder paths are preserved, including the selected parent folder. Zero-byte files are included; empty folders are not. Each batch accepts up to 1,000 files, with the existing 5 GiB limit per file. Duplicate destination paths and oversized files are rejected before upload. The destination stays bound to the reviewed connection, bucket and prefix. The visible overwrite notice is part of the final review; there is no second browser confirmation popup.
 
-Files are prepared one at a time and then appear in Transfers for remote progress, cancellation and retry. **Stop after this file** finishes preparing the current file and leaves later files unqueued; already queued transfers continue. Preparation failures stay in the review table, and retrying the remaining selection does not resend successfully queued files. Cancelling an unsubmitted selection uploads nothing. Browser-selected files must finish preparation before the tab closes; after queuing, Harbor owns a private staged copy for interruption recovery.
+Files are prepared one at a time and then appear in **Tasks** for remote progress, cancellation and retry. **Stop after this file** finishes preparing the current file and leaves later files unqueued; already queued transfers continue. Preparation failures stay in the review table, and retrying the remaining selection does not resend successfully queued files. Cancelling an unsubmitted selection uploads nothing. Browser-selected files must finish preparation before the tab closes; after queuing, Harbor owns a private staged copy for interruption recovery.
 
-The collapsible Transfers tray prioritizes failures and active work above completed history. New work or a new problem reveals it; routine polling respects an intentional collapse and preserves focused controls. Rows identify the connection, bucket, full key, direction, real byte progress and recovery warnings. Large uploads count parts acknowledged by storage; smaller uploads count source reads. A full counter remains “Awaiting confirmation” until storage confirms completion. Retry explains whether verified progress can be resumed or the transfer must restart, and reports bytes reused after recovery.
+The collapsible **Tasks** pane prioritizes failures and active work above completed history. New work or a new problem reveals it; routine polling respects an intentional collapse and preserves focused controls. Rows identify the connection, bucket, full key, direction, real byte progress and recovery warnings. Large uploads count parts acknowledged by storage; smaller uploads count source reads. A full counter remains “Awaiting confirmation” until storage confirms completion. Retry explains whether verified progress can be resumed or the transfer must restart, and reports bytes reused after recovery.
 
 ## Verification
 
@@ -137,7 +145,7 @@ The preceding build passed live Edge checks in Windows 11 ARM under Parallels fo
 
 Automatic tuning is the default. It starts at the proven eight-data-request budget and reduces activity for resource pressure or provider throttling. After conditions stabilize, it cautiously tests recovery toward eight. The common budget includes small and large uploads and downloads; two separate control slots keep browsing and multipart cleanup available. Upload part sizes and download range sizes remain unchanged.
 
-Open **Transfers → Transfer performance** to choose **Automatic**, **Fixed** (disable adaptation), or **Observe** (suggest changes while using fixed settings). The preference survives restart. Launch with `harbor --no-auto-tuning` to force Fixed for that session; it overrides the saved preference and disables the selector until Harbor restarts without the option. It does not overwrite the saved preference. Learning is in memory and resets at launch; transfer checkpoints remain durable.
+Open **Tools → Transfer performance** to choose **Automatic**, **Fixed** (disable adaptation), or **Observe** (suggest changes while using fixed settings). The preference survives restart. Launch with `harbor --no-auto-tuning` to force Fixed for that session; it overrides the saved preference and disables the selector until Harbor restarts without the option. It does not overwrite the saved preference. Learning is in memory and resets at launch; transfer checkpoints remain durable.
 
 Large checkpointed parts and ranges count useful bytes after validation and checkpoint persistence; small transfers count after successful SDK completion or file publication. Throttling feedback is scoped to a connection and direction, so one provider's throttling does not directly reduce another provider's allowance. CPU, available-memory where supported, Go heap and cache-volume free space can lower the ceiling. Unknown measurements are not treated as exhausted resources. On this Mac, installed RAM is detected but available RAM is unknown. Resource sensing does not measure total resident memory, container limits, or free space on the selected download destination.
 
@@ -188,7 +196,7 @@ On 2026-10-15, browser UI checks on macOS 27.0.1 ARM64 also passed against dispo
 
 ## Creating buckets
 
-Choose a connection, then use **Create bucket** beside the Buckets heading. The dialog shows the exact connection and region, validates general purpose S3 bucket names, and creates the bucket only after you choose **Create bucket**. The new bucket opens automatically. Provider errors stay in the dialog; Cancel and Escape make no changes.
+Choose a connection, then choose **New bucket** in the sidebar or the **Buckets** menu. The dialog shows the exact connection and region, validates general purpose S3 bucket names, and creates the bucket only after you choose **Create bucket**. The new bucket opens automatically when it appears in the refreshed list, unless you have already navigated elsewhere. Provider errors stay in the dialog. Cancel and Escape make no changes.
 
 Creation uses the saved connection’s region and the provider’s default bucket settings; Harbor does not set an ACL or enable public access. Harbor checks availability first and refuses existing buckets or inconclusive checks (including access denied), avoiding AWS’s legacy us-east-1 behavior for existing buckets. Your credentials need permission to check availability and create the bucket. An uncertain creation response is not automatically retried; refresh the bucket list first. Account regional namespaces and directory buckets are not supported by this dialog.
 
@@ -196,7 +204,7 @@ Creation uses the saved connection’s region and the provider’s default bucke
 
 Select files and use Delete to review their exact bucket and keys. The S3-console-style review shows a warning, specified objects table and typed confirmation. Type `delete` for single or multiple files before choosing **Delete objects**. Each file retains the ETag preflight and conditional delete safeguards. Normal file deletion follows the bucket's versioning and retention rules, so it can create a delete marker rather than permanently removing older versions. Successful deletions remain reported even when refreshing the listing fails; only failed files remain selected.
 
-Use **Delete folder…** on a folder row to remove its exact prefix and nested contents, or the bucket's action menu to delete a bucket and its contents. The review dialog shows the connection, exact scope, object/version/delete-marker counts, unfinished multipart uploads, total object-version bytes and a sample of keys. Recursive folder and bucket deletion permanently removes reviewed versions and delete markers and aborts reviewed unfinished uploads. Type `permanently delete` for a folder, or the exact bucket name for a bucket, to enable deletion. The exact folder prefix, including its trailing slash, stays visible in the review and remains bound to the server-side plan. A similarly named sibling prefix is outside the operation. The bucket itself is deleted only after its reviewed contents are removed and remaining contents have been checked.
+Choose the red **Delete folder** icon beside a folder name to review its exact prefix and nested contents. Use the bucket's action menu to review deletion of a bucket and its contents. The review dialog shows the connection, exact scope, object/version/delete-marker counts, unfinished multipart uploads, total object-version bytes and a sample of keys. Recursive folder and bucket deletion permanently removes reviewed versions and delete markers and aborts reviewed unfinished uploads. Type `permanently delete` for a folder, or the exact bucket name for a bucket, to enable deletion. The exact folder prefix, including its trailing slash, stays visible in the review and remains bound to the server-side plan. A similarly named sibling prefix is outside the operation. The bucket itself is deleted only after its reviewed contents are removed and remaining contents have been checked.
 
 Deletion plans are single-use, expire after ten minutes, and are discarded when Harbor stops. Harbor enumerates every page before offering confirmation and rechecks the snapshot before mutation; changed contents require a fresh review. The safety limit is 10,000 planned operations per preview, including versions, markers and unfinished uploads. Larger scopes are refused without deleting anything; choose smaller folders. Overlapping Harbor transfers and storage changes block deletion, and the connection cannot be edited or removed during an active deletion. The status screen stays open after completion, reports committed progress and individual errors, and prevents resubmission of the same operation; **Review remaining** creates a fresh preview and requires confirmation again. Interrupted deletion is never resumed automatically. A lost execution response is shown as an uncertain result, with a fresh review required before another attempt.
 
@@ -212,11 +220,11 @@ In the Windows desktop preview, **Add files** and **Add folder** use native file
 
 ## Save As
 
-Download opens a folder-and-filename dialog inside Harbor before queuing the selected file. It starts in Downloads, supports Home/Up navigation and an explicit folder path, and prompts before replacing an existing file. Canceling the dialog does not queue a download. The transfer streams to a temporary file in the destination folder and publishes it only on success; progress, cancellation, retry, and the saved location stay in Transfers. No second Save file action is needed. Filesystems that do not support hard links may reject creation of new saved files; existing-file replacement uses rename.
+Download opens a folder-and-filename dialog inside Harbor before queuing the selected file. It starts in Downloads, supports Home/Up navigation and an explicit folder path, and prompts before replacing an existing file. Canceling the dialog does not queue a download. The transfer streams to a temporary file in the destination folder and publishes it only on success; progress, cancellation, retry, and the saved location stay in **Tasks**. No second Save file action is needed. Filesystems that do not support hard links may reject creation of new saved files; existing-file replacement uses rename.
 
 ## Upload picker
 
-Upload uses a matching in-app dialog with local folder navigation, file sizes, and a highlighted file selection. The destination bucket and folder are shown before confirmation. Harbor stages a private copy of the selected regular file (up to 5 GiB) before background upload; cancellation, retry, and cleanup never remove the original local file. Local file listing and upload endpoints use the same loopback, session, Host, and Origin protections as the other APIs.
+Choose **Upload**, then **Add files** or **Add folder**. The Windows app uses native pickers and the web interface uses the browser's pickers. Review the selected files, sizes and exact destination before choosing **Upload**. Harbor stages a private copy of each regular file (up to 5 GiB per file) before background upload. Cancellation, retry and cleanup leave the original files in place. Local file listing and upload endpoints use the same loopback, session, Host, and Origin protections as the other APIs.
 
 ## Reliability safeguards
 
@@ -232,7 +240,7 @@ Shutdown closes admission, cancels active transfers and tracked API/file operati
 
 The current release work targets ordinary S3 browsing and file transfers, not FedRAMP certification. Read [UPGRADE.md](UPGRADE.md) before replacing an older build and [RELEASE.md](RELEASE.md) for build, verification, and signing instructions. `harbor --version` prints build and toolchain information without opening settings or credentials.
 
-Go 1.26.9 replaces the earlier vulnerable toolchain. A source vulnerability scan with govulncheck 1.3.0 reported no known advisories for the audited targets at the time of the audit; this is not a guarantee against unknown vulnerabilities. CI repeats dependency integrity checks, tests, vulnerability scans, and builds with checksums. CI artifacts are development builds, not automatically published releases.
+CI uses the Go version in `go.mod` to verify dependencies, run tests, and check the four distribution targets for known vulnerabilities with `govulncheck`. After those checks pass, CI builds development archives with checksums. Publishing a release is a separate step.
 
 Synthetic local HTTPS tests cover approximately 13 MB multipart uploads and 12 MB downloads with dropped connections, truncated responses, cancellation, manual retry, and automatic upload-part retry. Successful results are compared byte for byte. Interrupted downloads preserve an existing destination. Multipart initiation records the exact upload ID before sending parts. Cancellation attempts cleanup with a separate five-second deadline; startup retries recorded cleanup within a bounded budget, and Retry must finish that cleanup before starting a fresh upload. For the small-transfer cleanup path, offline servers or changed connection settings leave a visible pending-cleanup warning and retain the ID. Cleanup never lists and aborts unrelated uploads by key or prefix. Bucket lifecycle rules remain useful for the narrow crash window between remote initiation and recording its response, or for uploads created by older releases.
 

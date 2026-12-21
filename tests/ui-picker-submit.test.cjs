@@ -91,8 +91,8 @@ function fixtureAPI() {
   if (held?.route === route && held.path === request.Path) await held.promise;
   let value;
   if (route === 'profiles') value = [{ID: 'fixture-profile', Name: 'Fixture', Identity: 'fixture-profile-identity'}];
-  else if (route === 'buckets') value = ['fixture-bucket'];
-  else if (route === 'browse') value = {Objects: [{Key: 'report.txt', Size: 4, ETag: 'fixture-etag', Folder: false}], Next: '', ConnectionIdentity: 'fixture-listing-identity'};
+  else if (route === 'buckets') value = fixture.onBuckets ? await fixture.onBuckets() : fixture.buckets || ['fixture-bucket'];
+  else if (route === 'browse') value = {Objects: fixture.objects || [{Key: request.Prefix+'report.txt', Size: 4, ETag: 'fixture-etag', Folder: false}], Next: '', ConnectionIdentity: 'fixture-listing-identity'};
   else if (route === 'save-locations') {
    const folder = request.Path || '/fixture/save';
    value = {Path: folder, Home: '/fixture/save', Parent: '/fixture/save', Folders: folder === '/fixture/save' ? ['subfolder'] : []};
@@ -102,7 +102,7 @@ function fixtureAPI() {
   } else if (route === 'download') { fixture.downloads.push(request); value = {ID: 'fixture-download', Path: request.Path + '/' + request.Name}; }
   else if (route === 'upload-local') { if(fixture.onUpload)await fixture.onUpload(request);fixture.uploads.push(request); value = 'fixture-upload'; }
   else if (route === 'desktop-upload-pick') { value=fixture.onPicker?await fixture.onPicker(request):[]; }
-  else if (route === 'transfers') { if(fixture.onTransfers) await fixture.onTransfers(); value = []; }
+  else if (route === 'transfers') { if(fixture.onTransfers) await fixture.onTransfers(); value = fixture.tasks || []; }
   else throw Error('Unexpected fixture route: ' + route);
   return {ok: true, json: async () => value};
  };
@@ -249,7 +249,143 @@ function findChromium() {
  return candidates.find(candidate => fs.existsSync(candidate));
 }
 
-test('picker navigation and explicit confirmation use native browser form activation (headless Chromium)', {timeout: 25000}, t => {
+async function exerciseWorkspace(document, fixture, check) {
+ const get = id => document.getElementById(id);
+ const command = id => document.querySelector('#menubar [data-command="' + id + '"]');
+ check(get('transfer-panel').open, 'The Tasks panel is initially open');
+ check(get('objects').rows[0].cells[3].textContent === 'TXT', 'File type follows the displayed name');
+ check(!get('quick-accounts').offsetHeight && get('buckets').offsetHeight, 'Connected account shows buckets');
+ get('properties-tab').click();
+ check(!get('details').hidden && get('details').innerText.includes('fixture-etag'), 'Properties reveals the selected object');
+ get('toggle-panel').click();
+ check(!get('transfer-panel').open, 'The dock collapses');
+ get('tasks-tab').click();
+ check(get('transfer-panel').open && !get('tasks-view').hidden, 'The Tasks button reopens the dock');
+ const closeBar = id => {
+  const close = document.querySelector('.input-bar [data-command="'+id+'"]');
+  close.focus(); close.click();
+  check(document.activeElement === get(id), 'Close restores focus to '+id);
+ };
+ get('search-toggle').click();
+ check(document.activeElement === get('object-search'), 'The search button focuses the prefix input');
+ closeBar('search-toggle');
+ get('edit-path').click();
+ check(document.activeElement === get('path'), 'Path completion is reachable');
+ closeBar('edit-path');
+ const filesMenu = command('upload').closest('details').querySelector('summary');
+ filesMenu.click(); command('upload').focus();
+ command('upload').click(); await settle();
+ check(get('upload-dialog').open && get('upload-confirm').disabled && !fixture.uploads.length, 'Files menu cannot skip upload review');
+ get('upload-cancel').click();
+ check(document.activeElement === filesMenu, 'Cancel returns focus to the visible Files menu');
+ command('delete').closest('details').querySelector('summary').click();
+ command('delete').focus();
+ command('delete').click(); await settle();
+ check(get('delete-dialog').open && get('delete-confirm').disabled, 'Files menu cannot skip typed delete confirmation');
+ check(get('delete-rows').innerText.includes('report.txt'), 'Delete review retains the target');
+ get('delete-cancel').click();
+ check(document.activeElement === filesMenu, 'Delete review returns focus to Files');
+ get('objects').rows[0].click();
+ check(command('delete').disabled && command('download').disabled, 'Menu follows selection');
+ get('objects').rows[0].click();
+ const active = {ID:'a', Direction:'upload', Bucket:'other', Key:'one.txt', Status:'running', Total:10, Done:4};
+ fixture.tasks = [active, {...active,ID:'b',Status:'queued',Key:'two.txt',Done:0}];
+ await transfers();
+ check(get('task-count').textContent === '(2)' && document.querySelector('.transfer-percent').textContent === '40%', 'Dock uses real progress');
+ document.querySelector('[data-filter=queued]').click();
+ check(get('transfers').children[0].hidden && !get('transfers').children[1].hidden, 'Queue filter hides running work');
+ get('properties-tab').click();
+ active.Status = 'failed'; active.Error = 'Offline'; await transfers();
+ check(!get('tasks-view').hidden && !get('transfers').children[0].hidden, 'A new failure is visible even under a filter');
+ check(document.querySelector('.transfer-error').innerText === 'Offline', 'A failure retains its diagnostic');
+ fixture.tasks = []; await transfers();
+ const pending = [];
+ fixture.onBuckets = () => new Promise(resolve => pending.push(resolve));
+ get('refresh-buckets').click(); get('refresh-buckets').click();
+ pending[0](['fixture-bucket']); await settle();
+ pending[1]([]); await settle();
+ fixture.onBuckets = null;
+ check(!get('objects').rows.length && get('download').disabled && command('delete').disabled, 'A removed bucket cannot leave stale file actions');
+ check(get('upload').disabled && get('remove-bucket').disabled && !get('details').innerText.includes('fixture-etag'), 'The previous bucket and its properties are cleared');
+ fixture.buckets = ['fixture-bucket'];
+ get('refresh-buckets').click(); await settle();
+ get('buckets').children[0].children[0].click(); await settle();
+ get('edit-path').click();
+ get('path').value = 'long-folder-name/'.repeat(18);
+ get('go').click(); await settle();
+ const bar = get('location'), end = bar.lastElementChild.getBoundingClientRect();
+ check(bar.scrollLeft > 0 && end.left >= bar.getBoundingClientRect().left && end.right <= bar.getBoundingClientRect().right + 1, 'Current folder stays in view on deep navigation');
+ get('path').value = ''; get('go').click(); await settle();
+ closeBar('edit-path');
+ const keys = [' report.txt','report.txt ','a b.txt','a  b.txt'];
+ fixture.objects = keys.map(Key => ({Key, Size: 4, ETag: 'fixture-etag', Folder: false}));
+ get('refresh').click(); await settle();
+ get('properties-tab').click();
+ for (const row of get('objects').rows) {
+  row.click();
+  const key = row.cells[1].title, field = get('details').querySelector('dd');
+  check(field.textContent === key && field.innerText === key, 'Properties preserves whitespace in the exact key');
+  row.click();
+ }
+ get('select-all').click(); get('delete').click();
+ const names = Array.from(get('delete-rows').rows, row => row.cells[0].innerText);
+ check(keys.every(key => names.includes(key)) && get('delete-confirm').disabled, 'Delete review distinguishes whitespace without bypassing confirmation');
+ get('delete-cancel').click();
+ fixture.objects = null;
+ get('refresh').click(); await settle();
+ get('objects').rows[0].click();
+}
+
+async function exerciseTaskUpdates(document, fixture, check) {
+ const delay = ms => new Promise(resolve => setTimeout(resolve,ms));
+ const speed = () => document.querySelector('.transfer-speed').textContent;
+ const total = document.getElementById('total-speed');
+ const task = {ID:'speed',Key:'sample.txt',Bucket:'other',Direction:'upload',Status:'running',Total:10000,Done:0};
+ fixture.tasks = [task]; await transfers();
+ async function progress() {
+  await delay(500); task.Done += 1024; await transfers();
+  check(speed().endsWith('/s') && total.textContent.includes('/s'), 'Progress produces a speed sample');
+ }
+ await progress();
+ fixture.onTransfers = () => { throw Error('Offline'); };
+ await transfers();
+ check(speed()==='—' && !total.textContent, 'A failed poll expires all speeds');
+ fixture.onTransfers = null; await transfers();
+ check(speed()==='—' && !document.getElementById('message').textContent.includes('Offline'), 'Recovery clears the poll warning and starts with a fresh sample');
+ await progress();
+ let release;
+ fixture.onTransfers = () => new Promise(resolve => release=resolve);
+ const stalled = transfers();
+ await delay(5100);
+ check(speed()==='—' && !total.textContent, 'A stalled poll expires all speeds');
+ release(); await stalled; fixture.onTransfers = null;
+ check(speed()==='—', 'A late poll cannot reuse the expired sample');
+
+ fixture.tasks = Array.from({length:40}, (_,i)=>({...task,ID:'old'+i, Status:'failed', Error:'Old failure'}));
+ await transfers();
+ const latest = {...task, ID:'new-upload'};
+ const pane=document.querySelector('.task-scroll');
+ for (const status of ['queued','failed']) {
+  pane.scrollTop = 0;
+  document.getElementById('properties-tab').click();
+  latest.Status=status; latest.Error=status==='failed'?'New failure':'';
+  if(status==='queued')fixture.tasks.push(latest);
+  await transfers();
+  const last=document.getElementById('transfers').lastElementChild.getBoundingClientRect();
+  check(last.top >= pane.querySelector('.task-columns').getBoundingClientRect().bottom-1 && last.top < pane.getBoundingClientRect().bottom, 'Revealed task is visible below older failures: '+status);
+  pane.scrollTop=50; await transfers();
+  check(pane.scrollTop===50,'Routine status updates preserve the user scroll position');
+ }
+ const failed = document.querySelector('[data-filter=failed]');
+ failed.click();
+ const retry = document.getElementById('transfers').lastElementChild.querySelector('.transfer-controls button');
+ retry.focus();
+ latest.Status='queued'; latest.Error=''; await transfers();
+ check(document.activeElement===failed, 'When Retry leaves the filtered list, focus returns to the active filter');
+ fixture.tasks = []; await transfers();
+}
+
+test('desktop menus, task dock and explicit picker confirmation in Chromium', {timeout: 25000}, t => {
  const browser = findChromium();
  if (!browser) { t.skip('Chromium unavailable; set HARBOR_TEST_CHROMIUM to run native browser coverage. DOM activation regressions still run.'); return; }
  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'harbor-picker-test-'));
@@ -257,14 +393,27 @@ test('picker navigation and explicit confirmation use native browser form activa
   const before = `const fixture = (${fixtureAPI})(); window.fetch = fixture.fetch; window.confirm = fixture.confirm; window.setInterval = () => 0;`;
   const after = `${settle}\n${selectFixture}\n${recordSubmissions}\n${exerciseSave}\n${pickUpload}\n${exerciseUpload}\n(async () => {
    const output = document.createElement('pre'); output.id = 'picker-test-result'; document.body.append(output);
-   try { recordSubmissions(document, fixture); await selectFixture(document); const check = (condition, message) => { if (!condition) throw Error(message); }; await exerciseSave(document, fixture, check); await exerciseUpload(document, fixture, check); output.textContent = JSON.stringify({ok: true}); }
+   try {
+    recordSubmissions(document, fixture);
+    await selectFixture(document);
+    const check = (condition, message) => { if (!condition) throw Error(message); };
+    await exerciseWorkspace(document, fixture, check);
+    await exerciseTaskUpdates(document, fixture, check);
+    await exerciseSave(document, fixture, check);
+    await exerciseUpload(document, fixture, check);
+    output.textContent = JSON.stringify({ok: true});
+   }
    catch (error) { output.textContent = JSON.stringify({ok: false, error: error.message, stack: error.stack}); }
   })();`;
   const inline = code => '<script>' + code.replace(/<\/script/gi, '<\\/script') + '</script>';
-  const html = markup.replace(/<link\b[^>]*>/gi, '').replace('<script src="/app.js"></script>', inline(before) + inline(source) + inline(after));
+  const frontend = name => fs.readFileSync(path.join(__dirname, '../frontend', name), 'utf8');
+  const html = markup.replace('<link rel="stylesheet" href="/style.css">', () => '<style>' + frontend('style.css') + '</style>')
+   .replace('<script src="/theme.js"></script>', () => inline(frontend('theme.js')))
+   .replace('<script src="/app.js"></script>', () => inline(before) + inline(source))
+   .replace('<script src="/workspace.js"></script>', () => inline(frontend('workspace.js')) + inline(String(exerciseWorkspace)) + inline(String(exerciseTaskUpdates)) + inline(after));
   assert.ok(html.includes('picker-test-result'), 'Actual HTML must include the injected browser scenario');
   const filename = path.join(temporary, 'fixture.html'); fs.writeFileSync(filename, html);
-  const result = spawnSync(browser, ['--headless', '--no-sandbox', '--disable-gpu', '--disable-background-networking', '--disable-extensions', '--disable-component-update', '--disable-sync', '--no-first-run', '--no-default-browser-check', '--host-resolver-rules=MAP * ~NOTFOUND', '--user-data-dir=' + path.join(temporary, 'profile'), '--dump-dom', '--virtual-time-budget=4000', pathToFileURL(filename).href + '#fixture'], {encoding: 'utf8', timeout: 20000, maxBuffer: 2 * 1024 * 1024});
+  const result = spawnSync(browser, ['--headless', '--no-sandbox', '--disable-gpu', '--disable-background-networking', '--disable-extensions', '--disable-component-update', '--disable-sync', '--no-first-run', '--no-default-browser-check', '--host-resolver-rules=MAP * ~NOTFOUND', '--user-data-dir=' + path.join(temporary, 'profile'), '--dump-dom', '--virtual-time-budget=12000', pathToFileURL(filename).href + '#fixture'], {encoding: 'utf8', timeout: 20000, maxBuffer: 2 * 1024 * 1024});
   assert.ifError(result.error); assert.equal(result.status, 0, result.stderr);
   const output = result.stdout.match(/<pre id="picker-test-result">([\s\S]*?)<\/pre>/);
   assert.ok(output, 'Browser must produce a test result: ' + result.stderr);

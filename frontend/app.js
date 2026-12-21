@@ -1,8 +1,15 @@
+var workspaceUI, bucketRequest = 0;
 const $=id=>document.getElementById(id);let session=location.hash.slice(1)||sessionStorage.getItem('harbor-session');if(session){sessionStorage.setItem('harbor-session',session);history.replaceState(null,'',location.pathname)}let profile='',bucket='',prefix='',next='',objects=[],selected=null,selectedKeys=new Set(),deleting=false,browseRequest=0,connectionRequest=0,listingContext=null,listingState='empty',objectFilter='',filterLocation='',sortKey='name',sortAscending=true;async function api(route,data={}){const r=await fetch('/api/'+route,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session},body:JSON.stringify(data)});let v=await r.json();if(!r.ok)throw Error(v.error||'Request failed');return v}function message(s){$('message').textContent=s;$('message').className=/credential cleanup (?:is )?pending/i.test(s)?'status-warning':/failed|error|unable|could not|denied/i.test(s)?'status-error':/completed|saved|deleted|created/i.test(s)?'status-success':''}function action(fn){return async()=>{try{await fn()}catch(e){message(e.message)}}}function button(text,fn){const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=action(async()=>{await fn()});return b}function formatBytes(value){
  const bytes=Math.max(0,Number(value)||0),units=['B','KiB','MiB','GiB','TiB'];
  if(bytes<1024)return bytes.toLocaleString()+' B';
  const unit=Math.min(Math.floor(Math.log(bytes)/Math.log(1024)),units.length-1);
  return (bytes/Math.pow(1024,unit)).toLocaleString(undefined,{maximumFractionDigits:1})+' '+units[unit];
+}
+function clearBucket(){
+ browseRequest++;
+ bucket='';prefix='';objectFilter='';filterLocation='';
+ $('path').value='';$('object-search').value='';
+ closePathSuggestions();renderBreadcrumbs();clearListing();
 }
 function updateWorkspace(){
  const owner=connectionProfiles?.find(p=>p.ID===profile),name=$('workspace-name'),description=$('workspace-description');
@@ -10,17 +17,40 @@ function updateWorkspace(){
  if(description)description.textContent=owner?(owner.Endpoint||'Amazon S3')+' · '+(owner.Region||'Default region'):'Choose a connection to browse your buckets';
  for(const id of ['upload','new-folder','refresh','go','path','object-search','find-objects','clear-search','up'])$(id).disabled=!bucket||(id==='up'&&!prefix);
  $('test').disabled=!profile;$('new-bucket').disabled=!profile;
+ workspaceUI?.update();
+}
+// Every bucket list request competes for the same sidebar. Only the newest
+// request on this connection may change the listing or report a load error.
+async function refreshBuckets({isCurrent=()=>true,announce=true,openCreated=''}={}){
+ const owner=profile,connection=connectionRequest,navigation=browseRequest;
+ if(!owner)return;
+ const request=++bucketRequest;
+ const current=()=>request===bucketRequest&&owner===profile&&connection===connectionRequest&&isCurrent();
+ let names;
+ try{names=await api('buckets',{ProfileID:owner})}
+ catch(error){if(current())throw error;return}
+ if(!current())return;
+
+ const open=openCreated&&navigation===browseRequest&&names.includes(openCreated);
+ if(open){bucket=openCreated;prefix=''}
+ else if(bucket&&!names.includes(bucket))clearBucket();
+ renderBuckets(names,owner);
+ if(announce)message(names.length+' buckets available');
+ if(open){
+  try{await browse(false,{quiet:true})}
+  catch(error){if(current())throw error}
+ }
 }
 async function selectConnection(p,isCurrent=()=>true){
  if(!isCurrent())return;
- const request=++connectionRequest;browseRequest++;profile=p.ID;bucket='';prefix='';objectFilter='';filterLocation='';$('path').value='';$('object-search').value='';closePathSuggestions();renderBreadcrumbs();clearListing();$('buckets').replaceChildren();message('Loading buckets…');
+ connectionRequest++;profile=p.ID;clearBucket();$('buckets').replaceChildren();message('Loading buckets…');
  for(const row of $('profiles').children){const b=row.children[0];b.classList[b.dataset.profile===p.ID?'add':'remove']('active');b.setAttribute('aria-pressed',String(b.dataset.profile===p.ID))}
- let buckets;try{buckets=await api('buckets',{ProfileID:p.ID})}catch(e){if(!isCurrent()||request!==connectionRequest||profile!==p.ID)return;throw e}
- if(!isCurrent()||request!==connectionRequest||profile!==p.ID)return;renderBuckets(buckets,p.ID);message(buckets.length+' buckets available');
+ await refreshBuckets({isCurrent});
 }
 var profilesRequest=0;
 async function profiles(isCurrent=()=>true){
  const request=++profilesRequest,list=await api('profiles');if(request!==profilesRequest||!isCurrent())return false;connectionProfiles=list;updateWorkspace();
+ workspaceUI?.accountsChanged();
  if(!profile){clearListing();message(list.length?'Choose a connection to browse your storage.':'Add your first connection to start browsing S3 storage.');}
  $('profiles').replaceChildren(...list.map(p=>{
  const row=document.createElement('div');row.className='connection-row';
@@ -33,7 +63,7 @@ async function profiles(isCurrent=()=>true){
 async function deleteConnection(p){
  if(!confirm('Delete connection “'+p.Name+'”?\nThis removes its saved settings and credentials from this computer. Buckets and files will not be deleted.'))return;
  const result=await api('delete-profile',{ProfileID:p.ID});
- if(profile===p.ID){profile='';bucket='';prefix='';objectFilter='';filterLocation='';connectionRequest++;browseRequest++;closePathSuggestions();$('path').value='';$('object-search').value='';$('buckets').replaceChildren();renderBreadcrumbs();clearListing()}
+ if(profile===p.ID){profile='';connectionRequest++;$('buckets').replaceChildren();clearBucket()}
  await profiles();message(result?.Warning||'Deleted connection: '+p.Name);
 }
 // Keep each visible listing attached to the location that produced it.
@@ -59,8 +89,8 @@ async function browse(append=false,options={}){
 $('add').onclick=()=>editConnection();$('close').onclick=closeConnection;$('connection').oncancel=()=>{connectionGeneration++;connectionPending=null;$('connection-save').disabled=false};$('form').onsubmit=async e=>{
  e.preventDefault();if(connectionPending===connectionGeneration)return;
  const generation=connectionGeneration,isCurrent=()=>generation===connectionGeneration;
- let navigationConnection=connectionRequest,navigationBrowse=browseRequest;
- const isNavigationCurrent=()=>isCurrent()&&navigationConnection===connectionRequest&&navigationBrowse===browseRequest;
+ let navigationConnection=connectionRequest,navigationBrowse=browseRequest,navigationBuckets=bucketRequest;
+ const isNavigationCurrent=()=>isCurrent()&&navigationConnection===connectionRequest&&navigationBrowse===browseRequest&&navigationBuckets===bucketRequest;
  connectionPending=generation;$('connection-save').disabled=true;$('connection-error').textContent='';let committed=false,warning='';
  try{
  const f=new FormData(e.target);
@@ -73,7 +103,7 @@ $('add').onclick=()=>editConnection();$('close').onclick=closeConnection;$('conn
   const navigation=selectConnection(updated,isNavigationCurrent);
   // This save owns the selection it just started. Any later connection or
   // listing request belongs to newer navigation and supersedes its refresh.
-  navigationConnection=connectionRequest;navigationBrowse=browseRequest;await navigation;
+  navigationConnection=connectionRequest;navigationBrowse=browseRequest;navigationBuckets=bucketRequest;await navigation;
  }catch(e){navigationError='; bucket listing failed: '+e.message}}if(!isNavigationCurrent())return;
  message((result?.Warning||'Connection saved securely')+navigationError);
  }catch(e){if(isCurrent()){if(committed){if(isNavigationCurrent())message((warning||'Connection saved securely')+'; refresh failed: '+e.message)}else $('connection-error').textContent=e.message}}
@@ -185,7 +215,7 @@ $('upload-form').onsubmit=async e=>{
  }
  uploading=false;uploadItems=uploadItems.filter(item=>item.status!=='Queued');renderUpload();
  if(!uploadItems.length)closeUpload();
- else $('upload-error').textContent=(uploadStop?'Stopped adding uploads. Already queued transfers continue in Transfers.\n':'')+errors.join('\n');
+ else $('upload-error').textContent=(uploadStop?'Stopped adding uploads. Already queued transfers continue in Tasks.\n':'')+errors.join('\n');
  // Finalize this draft before awaiting status refresh: the user can now open a
  // different draft, which this completed operation must never close or modify.
  const finishedGeneration=uploadGeneration;
@@ -241,26 +271,30 @@ $('save-form').onsubmit=async e=>{
 };
 
 
-const transferStates=new Map(),transferRows=new Map(),transferActivity=new Map();let pollingTransfers=false,transferOrder='';
+const transferStates=new Map(),transferRows=new Map(),transferActivity=new Map();let pollingTransfers=false,transferOrder='',pollWarning='';
 async function transfers(){
  if(pollingTransfers)return;
  pollingTransfers=true;
  try{
   const list=await api('transfers');
+  const focused=document.activeElement?.closest?.('.transfer-row')?document.activeElement:null;
+  if(pollWarning&&$('message').textContent===pollWarning)message('');
+  pollWarning='';
   if(transferRows.size===0)$('transfers').replaceChildren();
   const present=new Set(list.map(t=>t.ID));
   for(const [id,entry] of transferRows){if(!present.has(id)){entry.row.remove();transferRows.delete(id)}}
-  let revealTransfers=false;
+  let newProblem=null,newWork=null;
   for(const t of list){
    const previousActivity=transferActivity.get(t.ID),active=['running','queued'].includes(t.Status);
    const newAttention=(t.Status==='failed'&&(previousActivity?.Status!=='failed'||previousActivity?.Error!==t.Error))||(t.SaveError&&previousActivity?.SaveError!==t.SaveError)||(t.CleanupError&&previousActivity?.CleanupError!==t.CleanupError);
-   if((!previousActivity&&active)||newAttention)revealTransfers=true;
+   if(newAttention)newProblem=t;
+   else if(!previousActivity&&active)newWork=t;
    transferActivity.set(t.ID,{Status:t.Status,Error:t.Error,SaveError:t.SaveError,CleanupError:t.CleanupError});
    let entry=transferRows.get(t.ID);
    if(!entry){
     const row=document.createElement('div'),label=document.createElement('div'),controls=document.createElement('div'),notice=document.createElement('div'),timestamp=document.createElement('time');
     row.className='transfer-row';label.className='transfer-label';controls.className='transfer-controls';notice.setAttribute('role','status');timestamp.className='transfer-time';
-    const parts={};for(const [key,tag] of [['name','strong'],['status','span'],['context','span'],['progress','progress'],['metrics','span'],['error','span']]){parts[key]=document.createElement(tag);parts[key].className='transfer-'+key;label.append(parts[key])}
+    const parts={};for(const [key,tag] of [['name','strong'],['status','span'],['context','span'],['progress','progress'],['metrics','span'],['error','span'],['size','span'],['percent','span'],['speed','span']]){parts[key]=document.createElement(tag);parts[key].className='transfer-'+key;label.append(parts[key])}
     row.append(label);row.append(controls);row.append(notice);row.append(timestamp);entry={row,label,controls,notice,timestamp,...parts,statusValue:null};transferRows.set(t.ID,entry);$('transfers').append(row);
    }
    const direction=t.Direction==='upload'?'Upload':'Download',owner=connectionProfiles.find(p=>p.ID===t.ProfileID),total=Math.max(0,Number(t.Total)||0),done=Math.max(0,Math.min(Number(t.Done)||0,total||Number(t.Done)||0));
@@ -290,19 +324,22 @@ async function transfers(){
     entry.statusValue=t.Status;
    }
   }
+  // The API returns insertion order. Prefer the latest new problem, then
+  // the latest new task, without stealing scroll position on ordinary polls.
+  const revealTransfers=newProblem||newWork;
   if(revealTransfers&&$('transfer-panel'))$('transfer-panel').open=true;
   // Keep recovery and live work above history, moving existing nodes only when order changes.
   const needsAttention=t=>t.Status==='failed'||t.SaveError||t.CleanupError;
   const rank=t=>needsAttention(t)?0:['running','queued'].includes(t.Status)?1:t.Status==='cancelled'?2:3;
   const ordered=list.slice().sort((a,b)=>rank(a)-rank(b)),order=JSON.stringify(ordered.map(t=>t.ID));
   if(order!==transferOrder){
-   const focused=document.activeElement?.closest?.('.transfer-row')?document.activeElement:null;
    for(const t of ordered)$('transfers').append(transferRows.get(t.ID).row);
    focused?.focus?.({preventScroll:true});transferOrder=order;
   }
   const summary=$('transfer-summary'),active=list.filter(t=>['running','queued'].includes(t.Status)).length,attention=list.filter(needsAttention).length,cancelled=list.filter(t=>t.Status==='cancelled').length;
   if(summary)summary.textContent=list.length?[active+' active',attention+' need attention',...(cancelled?[cancelled+' cancelled']:[]),list.filter(t=>t.Status==='completed').length+' completed'].join(' · '):'No transfers yet';
   if(!list.length)$('transfers').textContent='Upload or download a file to see progress here.';
+  workspaceUI?.updateTasks(list,revealTransfers,focused);
   const changed=list.filter(t=>['completed','failed','cancelled'].includes(t.Status)&&transferStates.get(t.ID)!==t.Status);
   for(const t of list)transferStates.set(t.ID,t.Status);
   let refreshError='';
@@ -314,26 +351,47 @@ async function transfers(){
    if(refreshError)summaries.push(refreshError);
    message(summaries.join(' · '));
   }
- }catch(e){message('Unable to update transfer status: '+e.message)}finally{pollingTransfers=false}
+ }catch(e){
+  workspaceUI?.clearRates();
+  pollWarning='Unable to update transfer status: '+e.message;
+  message(pollWarning);
+ }finally{pollingTransfers=false}
 }
 setInterval(transfers,1000);
 
 
 function selectedFiles(){return currentListing()?objects.filter(o=>!o.Folder&&selectedKeys.has(o.Key)):[]}
+// Preserve the exact key for copy/paste and for all operations. Mark the
+// boundaries of unusual keys so whitespace cannot disappear in review.
+function renderKey(element,key){
+ element.textContent=key;
+ if(/^\s|\s$|\s{2}|[^\S ]/u.test(key)){
+  element.classList.add('spaced-key');
+  element.title='Exact key (quoted): '+JSON.stringify(key);
+ }
+}
 let selectionInspector=null,selectionSummary=null,selectionMetadata=null;
 function updateSelection(){
  const files=selectedFiles();selected=files.length===1?files[0]:null;
  $('selection-count').textContent=files.length?files.length+' file'+(files.length===1?'':'s')+' selected':'No file selected';
  $('download').disabled=!files.length;$('delete').disabled=!files.length||deleting;
  if(selected){
-  if(!selectionInspector){selectionInspector=document.createElement('details');selectionInspector.className='selection-inspector';selectionSummary=document.createElement('summary');selectionSummary.className='selection-summary';selectionMetadata=document.createElement('dl');selectionMetadata.className='selection-metadata';selectionInspector.append(selectionSummary);selectionInspector.append(selectionMetadata)}
+  if(!selectionInspector){selectionInspector=document.createElement('details');selectionInspector.open=true;selectionInspector.className='selection-inspector';selectionSummary=document.createElement('summary');selectionSummary.className='selection-summary';selectionMetadata=document.createElement('dl');selectionMetadata.className='selection-metadata';selectionInspector.append(selectionSummary);selectionInspector.append(selectionMetadata)}
   selectionSummary.textContent='Selected: '+selected.Key+' · '+(selected.Size<1024?selected.Size+' bytes':formatBytes(selected.Size));selectionSummary.title=selected.Key;
   const metadata=[['Object key',selected.Key],['Bucket',listingContext.Bucket],['Size',selected.Size.toLocaleString()+' bytes'],['ETag',selected.ETag||'Not provided'],['Storage class',selected.StorageClass||'Not provided']];
-  selectionMetadata.replaceChildren();for(const [label,value] of metadata){const term=document.createElement('dt'),description=document.createElement('dd');term.textContent=label;description.textContent=value;selectionMetadata.append(term);selectionMetadata.append(description)}
+  selectionMetadata.replaceChildren();
+  for(const [label,value] of metadata){
+   const term=document.createElement('dt'),description=document.createElement('dd');
+   term.textContent=label;
+   if(label==='Object key')renderKey(description,value);
+   else description.textContent=value;
+   selectionMetadata.append(term);selectionMetadata.append(description);
+  }
   if($('details').children[0]!==selectionInspector)$('details').replaceChildren(selectionInspector);
  }else $('details').textContent=files.length?files.length+' files selected · '+files.reduce((n,o)=>n+o.Size,0).toLocaleString()+' bytes':'Select an object to inspect its details.';
  for(let i=0;i<$('objects').children.length;i++){const row=$('objects').children[i],chosen=!!objects[i]&&!objects[i].Folder&&selectedKeys.has(objects[i].Key);if(row.children[0]?.children[0]?.type==='checkbox')row.children[0].children[0].checked=chosen;row.classList[chosen?'add':'remove']('selected');row.setAttribute('aria-selected',String(chosen))}
  const selectable=currentListing()?objects.filter(o=>!o.Folder).length:0;$('select-all').checked=selectable>0&&files.length===selectable;$('select-all').indeterminate=files.length>0&&files.length<selectable;$('select-all').disabled=!selectable;
+ workspaceUI?.update();
 }
 function clearSelection(){selectedKeys.clear();updateSelection()}clearSelection();
 $('select-all').onclick=()=>{if(!currentListing())return;const files=objects.filter(o=>!o.Folder);if(files.length&&files.every(o=>selectedKeys.has(o.Key)))selectedKeys.clear();else for(const o of files)selectedKeys.add(o.Key);updateSelection()};
@@ -358,10 +416,11 @@ $('bucket-form').onsubmit=async e=>{
  const target={...bucketTarget},name=$('bucket-name').value;bucketCreating=true;$('bucket-error').textContent='';updateBucketForm();
  try{
   await api('create-bucket',{ProfileID:target.ProfileID,Bucket:name});bucketTarget=null;$('bucket-dialog').close();
-  let warning='';if(profile===target.ProfileID&&connectionRequest===target.Connection){
-   try{const names=await api('buckets',{ProfileID:target.ProfileID});if(profile===target.ProfileID&&connectionRequest===target.Connection){bucket=name;prefix='';renderBuckets(names,target.ProfileID);await browse(false,{quiet:true})}}catch(error){warning=' · Created successfully, but listing refresh failed: '+error.message}
+  if(profile===target.ProfileID&&connectionRequest===target.Connection){
+   message('Created bucket: '+name);
+   try{await refreshBuckets({announce:false,openCreated:name})}
+   catch(error){message('Created bucket: '+name+' · Created successfully, but listing refresh failed: '+error.message)}
   }
-  message('Created bucket: '+name+warning);
  }catch(error){$('bucket-error').textContent=error.message}
  finally{bucketCreating=false;updateBucketForm()}
 };
@@ -378,7 +437,17 @@ function updateDeleteConfirmation(){
 }
 function closeDeleteDialog(){if(deleteExecuting)return;deleteRequest++;deleteState=null;$('delete-dialog').close()}
 function renderDeleteRows(items){
- $('delete-status-column').hidden=!items.some(item=>item.status);$('delete-rows').replaceChildren();for(const item of items){const row=document.createElement('tr');for(const value of [item.key,item.type,item.size]){const cell=document.createElement('td');cell.textContent=value;row.append(cell)}if(item.status){const cell=document.createElement('td');cell.textContent=item.status;row.append(cell)}$('delete-rows').append(row)}
+ $('delete-status-column').hidden=!items.some(item=>item.status);
+ $('delete-rows').replaceChildren();
+ for(const item of items){
+  const row=document.createElement('tr'),key=document.createElement('td');
+  renderKey(key,item.key);row.append(key);
+  for(const value of [item.type,item.size]){
+   const cell=document.createElement('td');cell.textContent=value;row.append(cell);
+  }
+  if(item.status){const cell=document.createElement('td');cell.textContent=item.status;row.append(cell)}
+  $('delete-rows').append(row);
+ }
 }
 function deletePrompt(state){
  $('delete-confirm-prompt').textContent='To confirm deletion, type “'+state.confirmation+'” in the text input field.';
@@ -439,8 +508,8 @@ async function refreshDeletedScope(state,result){
  if(profile!==state.target.ProfileID)return '';
  try{
   if(state.kind==='bucket'){
-   if(result.BucketDeleted&&bucket===state.target.Bucket){bucket='';prefix='';objectFilter='';filterLocation='';browseRequest++;closePathSuggestions();$('path').value='';$('object-search').value='';renderBreadcrumbs();clearListing()}
-   const request=connectionRequest,names=await api('buckets',{ProfileID:state.target.ProfileID});if(profile===state.target.ProfileID&&request===connectionRequest)renderBuckets(names,state.target.ProfileID);
+   if(result.BucketDeleted&&bucket===state.target.Bucket)clearBucket();
+   await refreshBuckets({announce:false});
   }else if(bucket===state.target.Bucket)await browse(false,{quiet:true});
  }catch(e){return 'Listing refresh failed: '+e.message}
  return '';
@@ -473,6 +542,7 @@ function renderBreadcrumbs(){
   if(index===crumbs.length-1){link.setAttribute('aria-current','location');link.classList.add('current')}
   container.append(link);
  });
+ workspaceUI?.revealLocation();
 }
 
 function renderObjects(selectedKey=[...selectedKeys]){
@@ -483,7 +553,63 @@ function renderObjects(selectedKey=[...selectedKeys]){
  $('sort-scope').textContent=next?'More objects available · sorting loaded entries only':'Sorting all listed entries';
  $('empty-objects').hidden=objects.length>0;$('empty-objects').textContent=listingState==='loading'?'Loading objects…':listingState==='error'?'Unable to load objects. Refresh to try again.':!profile?(connectionProfiles.length?'Choose a connection, then a bucket to see its objects.':'Add your first connection to start browsing S3 storage.'):!bucket?'Choose a bucket to see its objects.':objectFilter?'No names match this prefix. Clear the search to see all objects.':'No objects in this folder. Upload a file or create a folder to get started.';
  for(const key of ['name','size','modified','storage'])$('heading-'+key).setAttribute('aria-sort',key===sortKey?(sortAscending?'ascending':'descending'):'none');
-$('objects').replaceChildren(...objects.map(o=>{const row=document.createElement('tr');const cell=document.createElement('td');cell.className='selection-column';if(!o.Folder){const control=document.createElement('input');control.type='checkbox';control.setAttribute('aria-label','Select '+o.Key);control.onclick=e=>{e.stopPropagation();row.click()};cell.append(control)}row.append(cell);for(const value of [(o.Folder?'▸ ':'')+o.Key.slice(prefix.length),o.Folder?'—':formatBytes(o.Size),o.Modified?new Date(o.Modified).toLocaleString():'—',o.StorageClass||'—']){const td=document.createElement('td');td.textContent=value;td.title=value;row.append(td)}row.children[1].title=o.Key;row.children[2].title=o.Folder?'Folder':o.Size.toLocaleString()+' bytes';row.className=o.Folder?'object-folder':'object-file';row.tabIndex=-1;row.setAttribute('aria-selected','false');row.onclick=action(async()=>{if(listingContext!==context||!currentListing(context))return;if(o.Folder){prefix=o.Key;await browse();return}if(selectedKeys.has(o.Key))selectedKeys.delete(o.Key);else selectedKeys.add(o.Key);updateSelection()});row.onkeydown=e=>{if(e.target&&e.target!==row)return;if(e.key==='Enter'||e.key===' '){e.preventDefault();row.click()}};if(o.Folder){const open=button('▸ '+o.Key.slice(prefix.length),()=>row.click());open.className='folder-link';open.setAttribute('aria-label','Open folder '+o.Key);open.onclick=e=>{e?.stopPropagation();return row.click()};row.children[1].replaceChildren(open);const remove=button('Delete folder…',()=>{});remove.className='delete-folder-action';remove.setAttribute('aria-label','Delete folder '+o.Key);remove.onclick=action(async()=>{if(listingContext!==context||!currentListing(context))return;await previewDelete('folder',context.ProfileID,context.Bucket,o.Key)});const removeClick=remove.onclick;remove.onclick=e=>{e?.stopPropagation();return removeClick()};row.children[1].append(remove);row.title='Open folder '+o.Key}return row}));selectedKeys=new Set((selectedKey||[]).filter(key=>objects.some(o=>!o.Folder&&o.Key===key)));updateSelection();
+ const rows=objects.map(o=>{
+  const row=document.createElement('tr'), cell=document.createElement('td');
+  cell.className='selection-column';
+  if(!o.Folder){
+   const control=document.createElement('input');
+   control.type='checkbox'; control.setAttribute('aria-label','Select '+o.Key);
+   control.onclick=e=>{e.stopPropagation();row.click()};
+   cell.append(control);
+  }
+  row.append(cell);
+  const name=o.Key.slice(prefix.length);
+  const extension=/\.([a-z0-9]{1,10})$/i.exec(name)?.[1].toUpperCase();
+  const type=o.Folder?'Folder':extension||'File';
+  for(const value of [name,o.Folder?'—':formatBytes(o.Size),type,o.Modified?new Date(o.Modified).toLocaleString():'—',o.StorageClass||'—']){
+   const td=document.createElement('td');
+   td.textContent=value; td.title=value; row.append(td);
+  }
+  const nameCell=row.children[1];
+  nameCell.title=o.Key;
+  row.children[2].title=o.Folder?'Folder':o.Size.toLocaleString()+' bytes';
+  row.className=o.Folder?'object-folder':'object-file';
+  row.tabIndex=-1; row.setAttribute('aria-selected','false');
+  row.onclick=action(async()=>{
+   if(listingContext!==context||!currentListing(context))return;
+   if(o.Folder){prefix=o.Key;await browse();return}
+   if(selectedKeys.has(o.Key))selectedKeys.delete(o.Key);else selectedKeys.add(o.Key);
+   updateSelection();
+  });
+  row.onkeydown=e=>{
+   if(e.target&&e.target!==row)return;
+   if(e.key==='Enter'||e.key===' '){e.preventDefault();row.click()}
+  };
+  if(o.Folder){
+   const open=button(workspaceUI?name:'▸ '+name,()=>row.click());
+   open.className='folder-link';open.setAttribute('aria-label','Open folder '+o.Key);
+   open.onclick=e=>{e?.stopPropagation();return row.click()};
+   if(workspaceUI)open.prepend(workspaceUI.icon('folder'));
+   nameCell.replaceChildren(open);
+   const remove=button('Delete folder…',async()=>{
+    if(listingContext!==context||!currentListing(context))return;
+    await previewDelete('folder',context.ProfileID,context.Bucket,o.Key);
+   });
+   remove.className='delete-folder-action';remove.setAttribute('aria-label','Delete folder '+o.Key);
+   remove.title='Delete folder '+o.Key+'…';
+   if(workspaceUI)remove.replaceChildren(workspaceUI.icon('delete'));
+   const removeClick=remove.onclick;
+   remove.onclick=e=>{e?.stopPropagation();return removeClick()};
+   nameCell.append(remove);row.title='Open folder '+o.Key;
+  }else if(workspaceUI){
+   nameCell.prepend(workspaceUI.icon(['CSV','XLS','XLSX','TSV'].includes(type)?'sheet':'file'));
+  }
+  return row;
+ });
+ $('objects').replaceChildren(...rows);
+ selectedKeys=new Set((selectedKey||[]).filter(key=>objects.some(o=>!o.Folder&&o.Key===key)));
+ updateSelection();
+
 }
 for(const key of ['name','size','modified','storage'])$('sort-'+key).onclick=()=>{const selectedKey=[...selectedKeys];sortAscending=sortKey===key?!sortAscending:true;sortKey=key;renderObjects(selectedKey)};
 $('object-search-form').onsubmit=async e=>{e.preventDefault();if(!bucket){message('Choose a bucket first');return}objectFilter=$('object-search').value;try{await browse()}catch(e){message(e.message)}};
@@ -573,7 +699,9 @@ function editConnection(p=null){
 function renderBuckets(names,owner){
  $('buckets').replaceChildren(...names.map(name=>{
  const row=document.createElement('div');row.className='connection-row';
- const select=document.createElement('button');select.textContent='▱ '+name;select.title=name;select.setAttribute('aria-pressed',String(bucket===name));select.className='connection-select';select.onclick=action(async()=>{if(profile!==owner)return;bucket=name;prefix='';for(const peer of $('buckets').children){peer.children[0].classList.remove('active');peer.children[0].setAttribute('aria-pressed','false')}select.classList.add('active');select.setAttribute('aria-pressed','true');await browse()});if(bucket===name)select.classList.add('active');
+ const select=document.createElement('button');select.textContent=workspaceUI?name:'▱ '+name;
+ if(workspaceUI)select.prepend(workspaceUI.icon('bucket'));
+ select.title=name;select.setAttribute('aria-pressed',String(bucket===name));select.className='connection-select';select.onclick=action(async()=>{if(profile!==owner)return;bucket=name;prefix='';for(const peer of $('buckets').children){peer.children[0].classList.remove('active');peer.children[0].setAttribute('aria-pressed','false')}select.classList.add('active');select.setAttribute('aria-pressed','true');await browse()});if(bucket===name)select.classList.add('active');
  const menu=document.createElement('details');menu.className='connection-menu';const toggle=document.createElement('summary');toggle.textContent='⋯';toggle.setAttribute('aria-label','Actions for bucket '+name);
  const choices=document.createElement('div');choices.className='connection-choices';
  choices.append(button('Delete',async()=>{menu.open=false;await deleteBucket(owner,name)}));menu.append(toggle);menu.append(choices);row.append(select);row.append(menu);return row;

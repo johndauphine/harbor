@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"sync"
 	"time"
 
@@ -62,15 +63,33 @@ func desktopOptions(app *App) *options.App {
 		}
 		return collectDesktopUploads(app.ctx, paths, folder)
 	}
-	return &options.App{
-		Title: "Harbor", Width: 1280, Height: 820,
-		MinWidth: 960, MinHeight: 640,
+	saved := app.loadWindowPreference()
+	var showOnce sync.Once
+	opts := &options.App{
+		Title: "Harbor", Width: windowMinWidth, Height: windowMinHeight,
+		MinWidth: windowMinWidth, MinHeight: windowMinHeight, StartHidden: true,
 		AssetServer: &assetserver.Options{Handler: desktopHandler(app, pick)},
 		OnStartup:   func(ctx context.Context) { pickerMu.Lock(); desktopContext = ctx; pickerMu.Unlock() },
-		Windows:     &windows.Options{Theme: windows.SystemDefault},
+		Windows:     &windows.Options{Theme: windows.SystemDefault, WindowClassName: harborWindowClass},
+		OnDomReady: func(ctx context.Context) {
+			showOnce.Do(func() {
+				placed := restoreDesktopWindow(ctx, saved)
+				wailsruntime.WindowShow(ctx)
+				if !placed {
+					wailsruntime.WindowMaximise(ctx)
+				}
+			})
+		},
 		OnBeforeClose: func(context.Context) bool {
 			app.beginShutdown()
+			if err := app.saveWindowPreference(readWindowPreference()); err != nil {
+				log.Printf("Unable to save Harbor window placement: %v", err)
+			}
 			return false
 		},
 	}
+	if saved.Maximized {
+		opts.WindowStartState = options.Maximised
+	}
+	return opts
 }

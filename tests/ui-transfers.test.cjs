@@ -154,6 +154,7 @@ test('failed transfers and cleanup warnings stay above history without moving co
 
 test('transfer tray reveals new work and recovered interruptions while respecting a user collapse across polls',async()=>{
  const h=await transferFixture(),panel=h.get('transfer-panel');
+ panel.open=false; // Simulate the user's collapse of the initially open panel.
  await h.setTransfers([]);assert.notEqual(panel.open,true,'empty tray should stay collapsed');
  const history=transfer({ID:'history',Status:'completed'});await h.setTransfers([history]);assert.notEqual(panel.open,true,'completed history alone should not expand the tray');
  const active=transfer({ID:'new-upload'});await h.setTransfers([history,active]);assert.equal(panel.open,true,'new active work should reveal progress');
