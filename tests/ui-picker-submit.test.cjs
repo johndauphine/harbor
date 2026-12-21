@@ -271,24 +271,6 @@ async function exerciseWorkspace(document, fixture, check) {
  closeBar('search-toggle');
  get('edit-path').click();
  check(document.activeElement === get('path'), 'Path completion is reachable');
- // Keep the file actions above the dock even when the counts wrap and
- // both input bars are open in a short window.
- get('search-toggle').click();
- document.body.style.height = '450px';
- for (const width of [800, 1152]) {
-  document.body.style.width = width + 'px';
-  const actions = get('upload').closest('.object-actions').getBoundingClientRect();
-  const dock = get('transfer-panel').getBoundingClientRect();
-  check(actions.bottom <= dock.top + 0.5, 'Tasks must not cover file actions at ' + width + ' × 450');
-  check(dock.bottom <= document.body.getBoundingClientRect().bottom + 0.5, 'Tasks fit in the short window');
-  for (const id of ['object-count', 'selection-count']) {
-   const count = get(id).getBoundingClientRect();
-   check(count.width && count.bottom <= dock.top, id + ' stays visible at ' + width + ' × 450');
-  }
-  check(get('task-filters').getBoundingClientRect().bottom <= dock.bottom + 0.5, 'Task filters fit in the dock');
- }
- document.body.style.width = document.body.style.height = '';
- closeBar('search-toggle');
  closeBar('edit-path');
  const filesMenu = command('upload').closest('details').querySelector('summary');
  filesMenu.click(); command('upload').focus();
@@ -310,6 +292,7 @@ async function exerciseWorkspace(document, fixture, check) {
  fixture.tasks = [active, {...active,ID:'b',Status:'queued',Key:'two.txt',Done:0}];
  await transfers();
  check(get('task-count').textContent === '(2)' && document.querySelector('.transfer-percent').textContent === '40%', 'Dock uses real progress');
+ await checkShortWindows(document, check);
  document.querySelector('[data-filter=queued]').click();
  check(get('transfers').children[0].hidden && !get('transfers').children[1].hidden, 'Queue filter hides running work');
  get('properties-tab').click();
@@ -331,8 +314,34 @@ async function exerciseWorkspace(document, fixture, check) {
  get('edit-path').click();
  get('path').value = 'long-folder-name/'.repeat(18);
  get('go').click(); await settle();
- const bar = get('location'), end = bar.lastElementChild.getBoundingClientRect();
- check(bar.scrollLeft > 0 && end.left >= bar.getBoundingClientRect().left && end.right <= bar.getBoundingClientRect().right + 1, 'Current folder stays in view on deep navigation');
+ // A wrapped status message can add a scrollbar. Let the breadcrumb
+ // ResizeObserver react to the new width before checking the final folder.
+ const bar = get('location');
+ const currentFolderVisible = () => {
+  const bounds = bar.getBoundingClientRect(), end = bar.lastElementChild.getBoundingClientRect();
+  return bar.scrollLeft > 0 && end.width > 0 && end.left >= bounds.left && end.right <= bounds.right + 1;
+ };
+ for (let i = 0; i < 60 && !currentFolderVisible(); i++) await new Promise(resolve => setTimeout(resolve, 16));
+ check(currentFolderVisible(), 'Current folder stays in view on deep navigation');
+ // A user can move back along the path while the new listing is loading.
+ for (const focusAncestor of [true, false]) {
+  const release = fixture.holdLocation('browse');
+  get('path').value += 'deeper/';
+  get('go').click(); await settle();
+  const ancestor = bar.firstElementChild;
+  if (focusAncestor) {
+   ancestor.focus();
+   ancestor.scrollIntoView({block:'nearest', inline:'nearest'});
+  } else bar.scrollLeft = 40;
+  const left = bar.scrollLeft;
+  check(!currentFolderVisible(), 'Moved away from the end of the path while loading');
+  release(); await settle();
+  check(get('objects').rows.length && get('message').textContent.includes(get('path').value), 'Delayed listing finished');
+  if (focusAncestor) {
+   const link = ancestor.getBoundingClientRect(), bounds = bar.getBoundingClientRect();
+   check(document.activeElement === ancestor && link.left >= bounds.left - 1 && link.right <= bounds.right + 1, 'Loading keeps the focused ancestor visible');
+  } else check(Math.abs(bar.scrollLeft - left) <= 1, 'Loading preserves manual breadcrumb scrolling');
+ }
  get('path').value = ''; get('go').click(); await settle();
  closeBar('edit-path');
  const keys = [' report.txt','report.txt ','a b.txt','a  b.txt'];
@@ -352,6 +361,64 @@ async function exerciseWorkspace(document, fixture, check) {
  fixture.objects = null;
  get('refresh').click(); await settle();
  get('objects').rows[0].click();
+}
+
+async function checkShortWindows(document, check) {
+ // An iframe gives the populated workspace its own viewport, so both
+ // media queries and viewport units respond to each resize.
+ const frame = document.createElement('iframe');
+ frame.style.cssText = 'position:fixed;inset:0;border:0';
+ frame.srcdoc = '<!doctype html><body></body>';
+ const loaded = new Promise(resolve => { frame.onload = resolve; });
+ document.body.append(frame);
+ try {
+  await loaded;
+  const view = frame.contentDocument, win = frame.contentWindow;
+  view.head.append(document.querySelector('style').cloneNode(true));
+  for (const node of document.querySelectorAll('body > :is(header, nav, .workspace, #transfer-panel, footer)')) {
+   view.body.append(node.cloneNode(true));
+  }
+  const box = selector => view.querySelector(selector).getBoundingClientRect();
+  const fonts = view.createElement('style');
+  view.head.append(fonts);
+  function resize(width, height, fontSize) {
+   frame.width = width; frame.height = height;
+   fonts.textContent = fontSize ? 'body * { font-size:' + fontSize + 'px !important; }' : '';
+   const dock = box('#transfer-panel'), size = width + ' × ' + height + (fontSize ? ' at ' + fontSize + 'px' : '');
+   check(win.innerWidth === width && win.innerHeight === height, 'Viewport resized to ' + size);
+   check(box('.object-actions').bottom <= dock.top + 0.5, 'Tasks must not cover file actions at ' + size);
+   for (const selector of ['#object-count', '#selection-count']) {
+    const count = box(selector);
+    check(count.width && count.bottom <= dock.top, selector + ' stays visible at ' + size);
+   }
+   check(box('#task-filters').bottom <= dock.bottom + 0.5, 'Task filters fit in the dock at ' + size);
+   if (!fontSize) check(dock.bottom <= height + 0.5, 'Tasks fit in the window at ' + size);
+   // Larger text may require page scrolling. The sticky heading and filters
+   // must still leave a clickable Cancel button in the task list.
+   const cancel = view.querySelector('.transfer-row[data-status=running] .transfer-controls button');
+   win.scrollTo(0, view.documentElement.scrollHeight);
+   const button = cancel.getBoundingClientRect();
+   check(button.right <= box('.task-columns').right + 0.5, 'Cancel fits in the task list at ' + size);
+   check(button.top >= box('.task-columns').bottom - 0.5 && button.bottom <= box('#task-filters').top + 0.5, 'Headings and filters leave room for Cancel at ' + size);
+   const target = view.elementFromPoint(button.left + button.width/2, button.top + button.height/2);
+   check(!cancel.disabled && cancel.contains(target), 'Cancel is reachable at ' + size);
+   win.scrollTo(0, 0);
+  }
+  resize(853, 480);
+  resize(800, 600);
+  view.getElementById('path-bar').hidden = view.getElementById('object-search-form').hidden = false;
+  resize(800, 450);
+  resize(1152, 640);
+  resize(1152, 450);
+  const location = view.getElementById('location');
+  for (let i = 0; i < 12; i++) location.append(location.lastElementChild.cloneNode(true));
+  resize(800, 450);
+  check(location.scrollWidth > location.clientWidth, 'Deep path exercises horizontal scrolling');
+  resize(800, 450, 16);
+  resize(721, 450, 20);
+  check(box('[data-filter=all]').top > box('[data-filter=running]').top, 'Large-text case exercises wrapped filters');
+  resize(721, 450, 26);
+ } finally { frame.remove(); }
 }
 
 async function exerciseTaskUpdates(document, fixture, check) {
@@ -403,14 +470,14 @@ async function exerciseTaskUpdates(document, fixture, check) {
  fixture.tasks = []; await transfers();
 }
 
-test('desktop menus, task dock and explicit picker confirmation in Chromium', {timeout: 25000}, t => {
+test('desktop menus, task dock and explicit picker confirmation in Chromium', {timeout: 70000}, t => {
  const browser = findChromium();
  if (!browser) { t.skip('Chromium unavailable; set HARBOR_TEST_CHROMIUM to run native browser coverage. DOM activation regressions still run.'); return; }
  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'harbor-picker-test-'));
  try {
   const before = `const fixture = (${fixtureAPI})(); window.fetch = fixture.fetch; window.confirm = fixture.confirm; window.setInterval = () => 0;`;
-  const after = `${settle}\n${selectFixture}\n${recordSubmissions}\n${exerciseSave}\n${pickUpload}\n${exerciseUpload}\n(async () => {
-   const output = document.createElement('pre'); output.id = 'picker-test-result'; document.body.append(output);
+  const after = `${settle}\n${selectFixture}\n${recordSubmissions}\n${exerciseSave}\n${pickUpload}\n${exerciseUpload}\n${checkShortWindows}\n(async () => {
+   const output = document.createElement('pre'); output.id = 'picker-test-result';
    try {
     recordSubmissions(document, fixture);
     await selectFixture(document);
@@ -422,6 +489,7 @@ test('desktop menus, task dock and explicit picker confirmation in Chromium', {t
     output.textContent = JSON.stringify({ok: true});
    }
    catch (error) { output.textContent = JSON.stringify({ok: false, error: error.message, stack: error.stack}); }
+   document.body.append(output);
   })();`;
   const inline = code => '<script>' + code.replace(/<\/script/gi, '<\\/script') + '</script>';
   const frontend = name => fs.readFileSync(path.join(__dirname, '../frontend', name), 'utf8');
@@ -431,7 +499,14 @@ test('desktop menus, task dock and explicit picker confirmation in Chromium', {t
    .replace('<script src="/workspace.js"></script>', () => inline(frontend('workspace.js')) + inline(String(exerciseWorkspace)) + inline(String(exerciseTaskUpdates)) + inline(after));
   assert.ok(html.includes('picker-test-result'), 'Actual HTML must include the injected browser scenario');
   const filename = path.join(temporary, 'fixture.html'); fs.writeFileSync(filename, html);
-  const result = spawnSync(browser, ['--headless', '--no-sandbox', '--disable-gpu', '--disable-background-networking', '--disable-extensions', '--disable-component-update', '--disable-sync', '--no-first-run', '--no-default-browser-check', '--host-resolver-rules=MAP * ~NOTFOUND', '--user-data-dir=' + path.join(temporary, 'profile'), '--dump-dom', '--virtual-time-budget=12000', pathToFileURL(filename).href + '#fixture'], {encoding: 'utf8', timeout: 20000, maxBuffer: 2 * 1024 * 1024});
+  // Exercise deep navigation in a short window with space-consuming scrollbars.
+  const result = spawnSync(browser, [
+   '--headless', '--window-size=780,580', '--disable-features=OverlayScrollbar',
+   '--no-sandbox', '--disable-gpu', '--disable-background-networking', '--disable-extensions', '--disable-component-update',
+   '--disable-sync', '--no-first-run', '--no-default-browser-check', '--host-resolver-rules=MAP * ~NOTFOUND',
+   '--user-data-dir=' + path.join(temporary, 'profile'), '--dump-dom', '--virtual-time-budget=12000',
+   pathToFileURL(filename).href + '#fixture'
+  ], {encoding: 'utf8', timeout: 60000, maxBuffer: 2 * 1024 * 1024});
   assert.ifError(result.error); assert.equal(result.status, 0, result.stderr);
   const output = result.stdout.match(/<pre id="picker-test-result">([\s\S]*?)<\/pre>/);
   assert.ok(output, 'Browser must produce a test result: ' + result.stderr);

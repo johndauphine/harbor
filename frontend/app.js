@@ -84,7 +84,13 @@ async function browse(append=false,options={}){
  if(request!==browseRequest||!currentListing(target))return false;
  const selectedKey=previousContext===listingContext&&previousContext?.ConnectionIdentity===page.ConnectionIdentity?[...selectedKeys]:[];
  objects=append?previousObjects.concat(page.Objects):page.Objects;next=page.Next;listingContext=Object.freeze({...target,ConnectionIdentity:page.ConnectionIdentity});listingState='ready';$('more').disabled=false;$('more').hidden=!next;renderObjects(selectedKey);
- if(!options.quiet)message(target.Bucket+'/'+target.Prefix+' · '+objects.length+' entries');return true;
+ if(!options.quiet){
+  message(target.Bucket+'/'+target.Prefix+' · '+objects.length+' entries');
+  // A wrapped status can add a page scrollbar. On navigation, reveal
+  // the current folder again at the new width before the next paint.
+  if(!previousContext&&target.Prefix)workspaceUI?.revealLocation();
+ }
+ return true;
 }function closeConnection(){connectionGeneration++;connectionPending=null;$('connection-save').disabled=false;$('connection').close()}
 $('add').onclick=()=>editConnection();$('close').onclick=closeConnection;$('connection').oncancel=()=>{connectionGeneration++;connectionPending=null;$('connection-save').disabled=false};$('form').onsubmit=async e=>{
  e.preventDefault();if(connectionPending===connectionGeneration)return;
@@ -542,7 +548,7 @@ function renderBreadcrumbs(){
   if(index===crumbs.length-1){link.setAttribute('aria-current','location');link.classList.add('current')}
   container.append(link);
  });
- workspaceUI?.revealLocation();
+ workspaceUI?.revealLocation({navigation:true});
 }
 
 function renderObjects(selectedKey=[...selectedKeys]){

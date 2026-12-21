@@ -121,10 +121,19 @@ workspaceUI = (() => {
   });
   $('refresh-buckets').onclick = action(refreshBuckets);
   const locationBar = $('location');
-  function revealLocation() {
-    locationBar.scrollLeft = locationBar.scrollWidth;
+  let locationEnd = 0;
+  function revealLocation({navigation = false} = {}) {
+    const previousEnd = locationEnd;
+    locationEnd = locationBar.scrollWidth - locationBar.clientWidth;
+    // Follow a narrowing bar only if it was still scrolled to the end.
+    // A user may have focused or scrolled to an ancestor while loading.
+    if (!navigation) {
+      if (locationEnd <= previousEnd || locationBar.scrollLeft < previousEnd - 1) return;
+      if (locationBar.contains(document.activeElement) && document.activeElement !== locationBar.lastElementChild) return;
+    }
+    locationBar.scrollLeft = locationEnd;
   }
-  new ResizeObserver(revealLocation).observe(locationBar);
+  new ResizeObserver(() => revealLocation()).observe(locationBar);
   $('performance').onclick = () => {
     $('performance-dialog').showModal();
     $('tuning-panel').open = true;

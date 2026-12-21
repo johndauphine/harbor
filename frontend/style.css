@@ -236,7 +236,7 @@ body {
   height:100dvh;
   display:grid;
   grid-template-columns:minmax(0,1fr);
-  grid-template-rows:auto auto minmax(190px,1fr) auto auto;
+  grid-template-rows:auto auto minmax(min-content,1fr) var(--panel-row,auto) auto;
   background:var(--surface);
 }
 * { scrollbar-color:var(--control-border-hover) var(--surface-subtle); }
@@ -428,7 +428,7 @@ th[aria-sort=descending] button::after { content:'↓';color:var(--blue); }
 .task-scroll {
   overflow:auto;
   flex:1;
-  --columns:minmax(200px,1fr) 10% 7% 16% 15% 11% 74px;
+  --columns:minmax(200px,1fr) 10% 7% 16% 15% 11% max(74px,3.2lh);
 }
 .task-columns,.transfer-row {
   display:grid;
@@ -486,16 +486,24 @@ th[aria-sort=descending] button::after { content:'↓';color:var(--blue); }
 #sort-scope { margin-right:10px; }
 
 @media(width > 720px) {
-  /* Fit the toolbar, both input bars, the file list and two rows of actions. */
-  body:has(#path-bar:not([hidden]) + #object-search-form:not([hidden])) {
-    grid-template-rows:auto auto minmax(220px,1fr) auto auto;
-  }
-  /* In short windows shrink the open panel before scrolling the page.
-     Keep space for its tabs, column headings, a task and the filters. */
+  /* Let the controls set the minimum workspace height, including wrapped
+     actions and the breadcrumb scrollbar. Only the file list stretches. */
+  .workspace,main { min-height:auto; }
+  main { height:auto; }
+  .workspace aside { contain:size;min-height:190px; }
+  .table { contain:size;min-height:max(60px,2lh + 20px); }
+
+  /* Shrink the dock from its usual height (including the tab strip) down
+     to the actual filters, sticky headings and a usable task action. */
   @supports selector(details::details-content) {
-    #transfer-panel[open] { display:flex;flex-direction:column;min-height:136px; }
+    body:has(#transfer-panel[open]) { --panel-row:minmax(min-content,calc(var(--dock-height) + 36px)); }
+    #transfer-panel[open] { display:flex;flex-direction:column; }
     #transfer-panel[open]::details-content { display:contents; }
-    #tasks-view { min-height:0; }
+    #tasks-view,#details { height:auto;flex:1; }
+    .task-scroll { contain:size;min-height:max(64px,3lh + 12px); }
+    .task-columns span { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+    .transfer-controls { align-self:start; }
+    #details { contain:size;min-height:100px; }
   }
 }
 @media(max-width:1000px) {
@@ -510,7 +518,7 @@ th[aria-sort=descending] button::after { content:'↓';color:var(--blue); }
   #heading-size { width:16%; }
   #heading-type { width:13%; }
   #heading-modified { width:32%; }
-  .task-scroll { --columns:minmax(150px,1fr) 11% 8% 13% 16% 13% 65px; }
+  .task-scroll { --columns:minmax(150px,1fr) 11% 8% 13% 16% 13% max(65px,3.2lh); }
   #task-filters button { padding-inline:4px; }
   .counts { margin:0 5px; }
   #total-speed { display:none; }
