@@ -46,6 +46,12 @@ system title-bar appearance, and the existing light/dark Harbor workspace.
 Windows ARM64 and x64 builds require the Microsoft Edge WebView2 Runtime.
 macOS desktop integration is a later target.
 
+On Windows, Harbor fits the window to the usable desktop on first launch.
+Closing Harbor normally saves the window's position, size and maximized state
+in the selected settings database. On the next launch Harbor adjusts the
+saved bounds to the available display and scaling so the title bar stays
+in reach. A minimized window reopens at its normal size.
+
 With Go 1.26.9 or newer on PATH, build from PowerShell:
 
 ```powershell
