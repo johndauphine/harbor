@@ -125,13 +125,21 @@ workspaceUI = (() => {
   function revealLocation({navigation = false} = {}) {
     const previousEnd = locationEnd;
     locationEnd = locationBar.scrollWidth - locationBar.clientWidth;
-    // Follow a narrowing bar only if it was still scrolled to the end.
-    // A user may have focused or scrolled to an ancestor while loading.
+    let next = locationEnd;
     if (!navigation) {
-      if (locationEnd <= previousEnd || locationBar.scrollLeft < previousEnd - 1) return;
-      if (locationBar.querySelector('.breadcrumb:not(.current):focus')) return;
+      if (locationEnd === previousEnd) return;
+      // Follow the end unless the user scrolled back while loading.
+      const left = locationBar.scrollLeft;
+      if (left < previousEnd - 1) next = left;
+      // Keep the focused link fully visible without scrolling the page.
+      const focused = locationBar.querySelector('.breadcrumb:focus');
+      if (focused) {
+        const bar = locationBar.getBoundingClientRect(), link = focused.getBoundingClientRect();
+        const min = left + link.right - bar.right, max = left + link.left - bar.left;
+        next = Math.max(min, Math.min(max, next));
+      }
     }
-    locationBar.scrollLeft = locationEnd;
+    locationBar.scrollLeft = next;
   }
   new ResizeObserver(() => revealLocation()).observe(locationBar);
   $('performance').onclick = () => {

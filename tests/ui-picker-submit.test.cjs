@@ -325,12 +325,13 @@ async function exerciseWorkspace(document, fixture, check) {
  check(currentFolderVisible(), 'Current folder stays in view on deep navigation');
  // A new listing can narrow the path while a user is navigating it.
  // Firefox can focus the scrollable bar itself as well as its links.
- for (const mode of ['ancestor', 'manual', 'bar']) {
+ for (const mode of ['ancestor', 'manual', 'bar', 'parent']) {
   const release = fixture.holdLocation('browse');
   get('path').value += 'deeper/';
   get('go').click(); await settle();
-  const ancestor = bar.firstElementChild;
-  if (mode === 'ancestor') {
+  const links = bar.querySelectorAll('.breadcrumb');
+  const ancestor = mode === 'parent' ? links[links.length - 2] : links[0];
+  if (mode === 'ancestor' || mode === 'parent') {
    ancestor.focus();
    ancestor.scrollIntoView({block:'nearest', inline:'nearest'});
   } else if (mode === 'manual') bar.scrollLeft = 40;
@@ -339,13 +340,14 @@ async function exerciseWorkspace(document, fixture, check) {
    bar.focus({preventScroll:true});
   }
   const left = bar.scrollLeft;
-  check(currentFolderVisible() === (mode === 'bar'), 'Initial breadcrumb position for ' + mode);
+  check(currentFolderVisible() === (mode === 'bar' || mode === 'parent'), 'Initial breadcrumb position for ' + mode);
   bar.style.maxWidth = '240px';
   release(); await settle();
   check(get('objects').rows.length && get('message').textContent.includes(get('path').value), 'Delayed listing finished');
-  if (mode === 'ancestor') {
+  if (mode === 'ancestor' || mode === 'parent') {
    const link = ancestor.getBoundingClientRect(), bounds = bar.getBoundingClientRect();
    check(document.activeElement === ancestor && link.left >= bounds.left - 1 && link.right <= bounds.right + 1, 'Loading keeps the focused ancestor visible');
+   if (mode === 'parent') check(currentFolderVisible(), 'The current folder fits alongside its focused parent');
   } else if (mode === 'manual') check(Math.abs(bar.scrollLeft - left) <= 1, 'Loading preserves manual breadcrumb scrolling');
   else check(document.activeElement === bar && currentFolderVisible(), 'Focused path bar follows the current folder');
   bar.style.maxWidth = '';
