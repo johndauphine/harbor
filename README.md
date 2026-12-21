@@ -52,7 +52,7 @@ in the selected settings database. On the next launch Harbor adjusts the
 saved bounds to the available display and scaling so the title bar stays
 in reach. A minimized window reopens at its normal size.
 
-With Go 1.26.9 or newer on PATH, build from PowerShell:
+To build from PowerShell, put Go 1.26.12 or newer on PATH.
 
 ```powershell
 go run github.com/wailsapp/wails/v2/cmd/wails@v2.15.0 build -platform windows/arm64 -tags desktop -s -skipbindings -webview2 error
@@ -99,7 +99,7 @@ desktop behavior remain future validation/work.
 
 ### Browser development
 
-Requires Go 1.26.9 or newer; use the patched version recorded in `go.mod`. Run `go test ./...` then `go run .`. Harbor opens your default browser automatically. The session URL is also printed as a fallback; keep it private. Use `--no-browser` for unattended startup or to open the URL yourself. Stop with Ctrl+C. Browser builds do not require Node, WebView2, or a separate server; Wails is compiled only for Windows builds with the `desktop` tag.
+Use Go 1.26.12 or newer as required by `go.mod`. Run `go test ./...` then `go run .`. Harbor opens your default browser automatically. The session URL is also printed as a fallback; keep it private. Use `--no-browser` for unattended startup or to open the URL yourself. Stop with Ctrl+C. Browser builds do not require Node, WebView2, or a separate server; Wails is compiled only for Windows builds with the `desktop` tag.
 
 Build: `go build -o harbor .`. Cross-build Windows with `GOOS=windows GOARCH=arm64 go build -o harbor.exe .` (or `amd64`).
 
@@ -240,7 +240,7 @@ Shutdown closes admission, cancels active transfers and tracked API/file operati
 
 The current release work targets ordinary S3 browsing and file transfers, not FedRAMP certification. Read [UPGRADE.md](UPGRADE.md) before replacing an older build and [RELEASE.md](RELEASE.md) for build, verification, and signing instructions. `harbor --version` prints build and toolchain information without opening settings or credentials.
 
-Go 1.26.9 replaces the earlier vulnerable toolchain. A source vulnerability scan with govulncheck 1.3.0 reported no known advisories for the audited targets at the time of the audit; this is not a guarantee against unknown vulnerabilities. CI repeats dependency integrity checks, tests, vulnerability scans, and builds with checksums. CI artifacts are development builds, not automatically published releases.
+CI uses the Go version in `go.mod` to verify dependencies, run tests, and check the four distribution targets for known vulnerabilities with `govulncheck`. After those checks pass, CI builds development archives with checksums. Publishing a release is a separate step.
 
 Synthetic local HTTPS tests cover approximately 13 MB multipart uploads and 12 MB downloads with dropped connections, truncated responses, cancellation, manual retry, and automatic upload-part retry. Successful results are compared byte for byte. Interrupted downloads preserve an existing destination. Multipart initiation records the exact upload ID before sending parts. Cancellation attempts cleanup with a separate five-second deadline; startup retries recorded cleanup within a bounded budget, and Retry must finish that cleanup before starting a fresh upload. For the small-transfer cleanup path, offline servers or changed connection settings leave a visible pending-cleanup warning and retain the ID. Cleanup never lists and aborts unrelated uploads by key or prefix. Bucket lifecycle rules remain useful for the narrow crash window between remote initiation and recording its response, or for uploads created by older releases.
 

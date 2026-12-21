@@ -56,10 +56,10 @@ Runtime dependency modules:
   modernc.org/mathutil v1.7.1
   modernc.org/memory v1.12.1
   modernc.org/sqlite v1.60.1
-  Go toolchain/runtime go1.26.9
+  Go toolchain/runtime go1.26.12
 
 ==============================================================================
-Component: Go toolchain/runtime go1.26.9
+Component: Go toolchain/runtime go1.26.12
 Upstream file: LICENSE
 ==============================================================================
 
@@ -92,7 +92,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-Component: Go toolchain/runtime go1.26.9
+Component: Go toolchain/runtime go1.26.12
 Upstream file: PATENTS
 ==============================================================================
 
@@ -120,7 +120,7 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 
 ==============================================================================
-Component: Go toolchain/runtime go1.26.9
+Component: Go toolchain/runtime go1.26.12
 Upstream file: src/crypto/internal/boring/LICENSE
 ==============================================================================
 
@@ -328,7 +328,7 @@ Some files from Intel carry the following license:
 # SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-Component: Go toolchain/runtime go1.26.9
+Component: Go toolchain/runtime go1.26.12
 Upstream file: src/vendor/golang.org/x/crypto/LICENSE
 ==============================================================================
 
@@ -361,7 +361,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-Component: Go toolchain/runtime go1.26.9
+Component: Go toolchain/runtime go1.26.12
 Upstream file: src/vendor/golang.org/x/crypto/PATENTS
 ==============================================================================
 
@@ -389,7 +389,7 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 
 ==============================================================================
-Component: Go toolchain/runtime go1.26.9
+Component: Go toolchain/runtime go1.26.12
 Upstream file: src/vendor/golang.org/x/net/LICENSE
 ==============================================================================
 
@@ -422,7 +422,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-Component: Go toolchain/runtime go1.26.9
+Component: Go toolchain/runtime go1.26.12
 Upstream file: src/vendor/golang.org/x/net/PATENTS
 ==============================================================================
 
@@ -450,7 +450,7 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 
 ==============================================================================
-Component: Go toolchain/runtime go1.26.9
+Component: Go toolchain/runtime go1.26.12
 Upstream file: src/vendor/golang.org/x/sys/LICENSE
 ==============================================================================
 
@@ -483,7 +483,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-Component: Go toolchain/runtime go1.26.9
+Component: Go toolchain/runtime go1.26.12
 Upstream file: src/vendor/golang.org/x/sys/PATENTS
 ==============================================================================
 
@@ -511,7 +511,7 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 
 ==============================================================================
-Component: Go toolchain/runtime go1.26.9
+Component: Go toolchain/runtime go1.26.12
 Upstream file: src/vendor/golang.org/x/text/LICENSE
 ==============================================================================
 
@@ -544,7 +544,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-Component: Go toolchain/runtime go1.26.9
+Component: Go toolchain/runtime go1.26.12
 Upstream file: src/vendor/golang.org/x/text/PATENTS
 ==============================================================================
 
