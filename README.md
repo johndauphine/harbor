@@ -1,8 +1,25 @@
 # Harbor S3 Browser
 
-Harbor is a standalone Go executable serving an embedded S3 browser on loopback only. The current target is reliable general-purpose use on macOS Apple Silicon and Windows ARM64/x64, and Linux x64.
+Harbor is a standalone Go application for browsing S3 buckets, searching by prefix, and transferring files in the background. It saves connection profiles, keeps credentials in your operating system's vault, and supports progress tracking, cancellation, and retry for uploads and downloads.
 
-Current source includes saved connection profiles with OS credential vault storage, S3 bucket and prefix browsing, pagination, and background transfers. Browser uploads now stage files locally and support background progress, cancellation, and retry. Downloads also run in the background with progress, cancellation, and retry. Download opens Save As first and saves automatically to the selected destination. The v1.0.0 release targets S3 browsing and reliable file transfers. Downloads are unsigned and the Mac executable is not notarized. Keep backups and verify behavior with disposable files before using important data. It has not been assessed for regulated federal use.
+[Harbor v1.1.0](https://github.com/johndauphine/harbor/releases/tag/v1.1.0) includes the **stable Windows desktop edition** for ARM64 and x64. The browser edition runs on Windows ARM64 and x64, Apple silicon Macs, and Linux x64. Both editions use the same workspace. The browser edition serves it on loopback only.
+
+All downloads are unsigned. The Mac executable is not notarized. Keep backups and verify behavior with disposable files before using important data. Harbor has not been assessed for regulated federal use.
+
+## Windows desktop edition
+
+Choose the ZIP for your Windows 11 PC. The desktop edition requires the Microsoft Edge WebView2 Runtime.
+
+| Processor | Harbor v1.1.0 download |
+| --- | --- |
+| ARM64 | [Windows desktop for ARM64](https://github.com/johndauphine/harbor/releases/download/v1.1.0/harbor-v1.1.0-desktop-windows-arm64.zip) |
+| Intel or AMD x64 | [Windows desktop for x64](https://github.com/johndauphine/harbor/releases/download/v1.1.0/harbor-v1.1.0-desktop-windows-amd64.zip) |
+
+If you're upgrading, [finish pending transfers and back up your settings](UPGRADE.md) first. The two editions share the default settings database. Close one before opening the other with the same database.
+
+Verify the ZIP against [SHA256SUMS](https://github.com/johndauphine/harbor/releases/download/v1.1.0/SHA256SUMS), extract it into a new folder, and open `harbor-desktop.exe`. See [platform checks](RELEASE.md#candidate-platform-scope) for details on native ARM64 testing and x64 emulation.
+
+Harbor opens in its own window with standard Windows controls and native file and folder dialogs for uploads. On first launch it fits the window to the usable desktop. Closing Harbor normally saves the position, size, and maximized state in the selected settings database. On the next launch Harbor adjusts the saved bounds to keep the title bar within reach. A minimized window reopens at its normal size.
 
 ## Linux x64 support
 
@@ -38,31 +55,20 @@ If credential saving fails, check that Harbor runs in your logged-in desktop ses
 
 ## Development
 
-### Windows desktop preview
+### Windows desktop development
 
-An initial Wails desktop integration is available on the feature branch. It uses
-the stable Wails v2.15.0 framework, standard Windows title bar and resize controls,
-system title-bar appearance, and the existing light/dark Harbor workspace.
-Windows ARM64 and x64 builds require the Microsoft Edge WebView2 Runtime.
-macOS desktop integration is a later target.
-
-On Windows, Harbor fits the window to the usable desktop on first launch.
-Closing Harbor normally saves the window's position, size and maximized state
-in the selected settings database. On the next launch Harbor adjusts the
-saved bounds to the available display and scaling so the title bar stays
-in reach. A minimized window reopens at its normal size.
-
-To build from PowerShell, put Go 1.26.12 or newer on PATH.
+The Windows desktop edition uses Wails v2.15.0. To build from PowerShell, put Go 1.26.12 or newer on PATH.
 
 ```powershell
 go run github.com/wailsapp/wails/v2/cmd/wails@v2.15.0 build -platform windows/arm64 -tags desktop -s -skipbindings -webview2 error
 .\build\bin\harbor-desktop.exe
 ```
 
-Use `windows/amd64` for x64. The frontend is embedded JavaScript and CSS; this
-build skips npm and binding generation. NSIS and UPX are optional and unused.
-The executable is an unsigned development preview, separate from published v1.0.0
-browser releases. Windows file metadata uses version 0.0.0 to identify the preview.
+Use `windows/amd64` for x64. The build embeds JavaScript and CSS and skips npm
+and binding generation. NSIS and UPX are optional and unused. This command
+uses the development defaults in `wails.json`, including the placeholder Windows
+version `0.0.0`. The published v1.1.0 desktop executables report `1.1.0` in
+Windows file properties.
 
 The desktop window serves assets and the existing API through Wails' private
 WebView transport, without a TCP listener or browser session URL. Profiles,
@@ -75,8 +81,9 @@ Upload selection uses native Windows file and folder dialogs. Download save
 locations retain the in-app picker.
 
 `--db` and `--no-auto-tuning` apply to desktop launches. `--no-browser` selects
-the existing loopback server mode; `--port` applies only to that mode. Normal
-`go run .` and release packaging still use the browser interface.
+loopback server mode. `--port` applies only to that mode. By default,
+`go run .` starts the browser edition. See the [release guide](RELEASE.md)
+for the separate browser and desktop packaging steps.
 
 Run `go test -tags desktop,production ./...` for desktop regressions. An opt-in
 Windows smoke test opens and closes a real WebView2 window using a temporary
@@ -90,12 +97,13 @@ go test -tags desktop,production -run '^TestDesktopWindowSmoke$' -v -timeout 60s
 Remove-Item Env:HARBOR_DESKTOP_TEST
 ```
 
-Native upload dialogs, local large-file transfers, and AWS upload/retry paths
-have been exercised on Windows ARM64 using the x64 build under emulation.
-See [the folder upload investigation](docs/windows-folder-upload-fix.md) for
-results and limitations. Full large-file AWS completion over the hotspot remains
-unverified; installer packaging, publisher signing, native x64 hardware, and macOS
-desktop behavior remain future validation/work.
+Windows ARM64 testing covered window placement, file dialogs, and transfers
+against local MinIO. Tests of the x64 build under emulation covered native
+upload dialogs, local large-file transfers, and AWS upload and retry paths.
+Full large-file AWS completion over the hotspot and real-storage desktop
+transfers on native x64 hardware remain unverified. See the
+[initial Windows checks](docs/windows-desktop-validation.md) and
+[folder upload investigation](docs/windows-folder-upload-fix.md) for details.
 
 ### Browser development
 
@@ -216,7 +224,7 @@ On 2026-10-15, browser checks against disposable real MinIO storage passed singl
 
 The browser automatically refreshes the relevant current listing when an upload or download completes, preserving the selected file if it remains visible. Terminal status changes are reported once, and failed transfers include their error in the status field. Completed downloads show their saved location in the transfer row. Transfers in other buckets do not change the user's current location. Frontend regression check: `node --test tests/ui-transfers.test.cjs` (Node is only required for this developer test).
 
-In the Windows desktop preview, **Add files** and **Add folder** use native file pickers. Go stages the selected files directly, avoiding large file bodies in WebView2. Folder selections retain their top-level folder and nested paths. The native picker rejects directory enumeration or metadata errors, symlinks, more than 1,000 files, and files larger than 5 GiB with a visible error. File contents are read during staging; read failures are reported per file while earlier queued uploads continue. Dragged desktop files larger than 64 MiB must instead be selected through **Add files** or **Add folder**.
+In the Windows desktop edition, **Add files** and **Add folder** use native file pickers. Go stages the selected files directly, avoiding large file bodies in WebView2. Folder selections retain their top-level folder and nested paths. The native picker rejects directory enumeration or metadata errors, symlinks, more than 1,000 files, and files larger than 5 GiB with a visible error. File contents are read during staging. Read failures are reported per file while earlier queued uploads continue. Dragged desktop files larger than 64 MiB must instead be selected through **Add files** or **Add folder**.
 
 ## Save As
 
