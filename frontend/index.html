@@ -10,38 +10,159 @@
 </head>
 <body>
   <header class="app-header">
-    <div class="brand" aria-label="Harbor"><span class="brand-mark" aria-hidden="true">H</span><b>Harbor</b></div>
-    <div class="workspace-heading"><span id="workspace-name">Storage workspace</span><span id="workspace-description">Your S3 storage, in one place</span></div>
-    <button id="add"><span aria-hidden="true">＋</span> New connection</button>
-    <select id="appearance" aria-label="Appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+    <span class="brand-mark" data-icon="anchor"></span><b>Harbor</b>
+    <span aria-hidden="true">—</span>
+    <button id="account-switch" aria-controls="accounts-menu" title="Choose a connection">
+      <span id="workspace-name">Storage workspace</span><span data-icon="down"></span>
+    </button>
+    <span id="workspace-description">Choose a connection to browse your buckets</span>
   </header>
+  <nav id="menubar" aria-label="Application">
+    <details id="accounts-menu">
+      <summary>Accounts</summary>
+      <div class="menu">
+        <div id="profiles"></div>
+        <button id="add">New connection…</button>
+        <button id="test">Test connection</button>
+      </div>
+    </details>
+    <details>
+      <summary>Buckets</summary>
+      <div class="menu">
+        <button data-command="new-bucket">New bucket…</button>
+        <button data-command="remove-bucket">Delete bucket…</button>
+        <button data-command="refresh-buckets">Refresh buckets</button>
+      </div>
+    </details>
+    <details>
+      <summary>Files</summary>
+      <div class="menu">
+        <button data-command="upload">Upload…</button>
+        <button data-command="download">Download…</button>
+        <button data-command="delete">Delete…</button>
+        <button data-command="new-folder">New folder…</button>
+        <button data-command="refresh">Refresh</button>
+      </div>
+    </details>
+    <details>
+      <summary>View</summary>
+      <div class="menu">
+        <button data-command="tasks-tab">Tasks</button>
+        <button data-command="properties-tab">Properties</button>
+        <button id="toggle-panel">Hide bottom panel</button>
+        <button data-command="edit-path">Edit path</button>
+        <button data-command="search-toggle">Find by prefix</button>
+        <label>Appearance <select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+      </div>
+    </details>
+    <details>
+      <summary>Tools</summary>
+      <div class="menu"><button id="performance">Transfer performance…</button></div>
+    </details>
+    <details>
+      <summary>Help</summary>
+      <div class="menu"><button id="about">About Harbor…</button></div>
+    </details>
+  </nav>
   <div class="workspace">
     <aside aria-label="Storage navigation">
-      <div class="sidebar-section"><h2>Connections</h2><div id="profiles"></div></div>
-      <div class="sidebar-section buckets-section"><div class="bucket-section-heading"><h2>Buckets</h2><button id="new-bucket" type="button" disabled>Create bucket</button></div><div id="buckets"></div></div>
-      <div class="sidebar-footer"><span class="vault-mark" aria-hidden="true">◇</span><span>Credentials stored in your<br>operating system’s secure vault</span></div>
-    </aside>
-    <main>
-      <div id="location" role="navigation" aria-label="Bucket and folder breadcrumbs">Choose a bucket</div>
-      <nav class="path-toolbar" aria-label="Folder navigation">
-        <button id="up" title="Parent folder" aria-label="Parent folder">↑</button>
-        <div class="path-completion"><input id="path" aria-label="Folder or file path" placeholder="Choose a bucket" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="path-suggestions" aria-expanded="false"><div id="path-suggestions" role="listbox" aria-label="Matching folders and files" hidden></div></div>
-        <button id="go">Go</button><button id="test">Test connection</button>
-      </nav>
-      <div id="message" role="status">Add a connection to start exploring your storage.</div>
-      <section class="objects-panel" aria-labelledby="objects-title">
-        <div class="objects-header">
-          <div class="objects-heading"><h1 id="objects-title">Objects <span id="object-count">(0)</span></h1><span id="selection-count">No file selected</span></div>
-          <div class="object-actions"><button id="refresh" title="Refresh objects"><span aria-hidden="true">↻</span> Refresh</button><button id="download" disabled>Download</button><button id="delete" disabled>Delete</button><span class="action-divider" aria-hidden="true"></span><button id="new-folder">Create folder</button><button id="upload" class="primary"><span aria-hidden="true">↑</span> Upload</button></div>
+      <div id="account-start">
+        <h2>Connections</h2>
+        <div id="quick-accounts"></div>
+        <button data-icon="plus" data-command="add">New connection</button>
+      </div>
+      <div id="bucket-pane" hidden>
+        <div class="bucket-bar">
+          <button id="new-bucket" data-icon="plus" disabled>New bucket</button>
+          <button id="remove-bucket" class="danger" data-icon="x" title="Delete selected bucket…" aria-label="Delete selected bucket" disabled></button>
+          <button id="refresh-buckets" data-icon="refresh" title="Refresh buckets" aria-label="Refresh buckets" disabled></button>
         </div>
-        <form id="object-search-form" class="object-search"><input id="object-search" aria-label="Find by name prefix" placeholder="Find by name prefix in this folder"><button id="find-objects" type="submit">Find</button><button type="button" id="clear-search">Clear</button><span id="sort-scope">Sort applies to loaded entries</span></form>
-        <div class="table"><table><thead><tr><th class="selection-column" scope="col"><input id="select-all" type="checkbox" aria-label="Select all loaded files" title="Select all loaded files"></th><th id="heading-name" scope="col"><button id="sort-name">Name</button></th><th id="heading-size" scope="col"><button id="sort-size">Size</button></th><th id="heading-modified" scope="col"><button id="sort-modified">Last modified</button></th><th id="heading-storage" scope="col"><button id="sort-storage">Storage class</button></th></tr></thead><tbody id="objects"></tbody></table><div id="empty-objects" hidden>No objects in this folder.</div></div>
+        <div id="buckets" aria-label="Buckets"></div>
+      </div>
+    </aside>
+    <main aria-label="Objects">
+      <nav class="path-toolbar" aria-label="Folder navigation">
+        <button id="up" data-icon="up" title="Parent folder" aria-label="Parent folder"></button>
+        <div id="location" role="navigation" aria-label="Bucket and folder breadcrumbs">Choose a bucket</div>
+        <button id="edit-path" data-icon="pencil" aria-label="Edit path" title="Edit path" aria-controls="path-bar" aria-expanded="false"></button>
+        <button id="search-toggle" data-icon="search" aria-label="Find by prefix" title="Find by prefix" aria-controls="object-search-form" aria-expanded="false"></button>
+      </nav>
+      <div id="path-bar" class="input-bar" hidden>
+        <div class="path-completion">
+          <input id="path" aria-label="Folder or file path" placeholder="Choose a bucket" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="path-suggestions" aria-expanded="false">
+          <div id="path-suggestions" role="listbox" aria-label="Matching folders and files" hidden></div>
+        </div>
+        <button id="go">Go</button>
+        <button data-command="edit-path" data-icon="x" aria-label="Close path editor"></button>
+      </div>
+      <form id="object-search-form" class="input-bar" hidden>
+        <input id="object-search" aria-label="Find by name prefix" placeholder="Find by name prefix in this folder">
+        <button id="find-objects" type="submit">Find</button>
+        <button type="button" id="clear-search">Clear</button>
+        <button type="button" data-command="search-toggle" data-icon="x" aria-label="Close search"></button>
+      </form>
+      <div class="table">
+        <table aria-label="Files and folders" aria-describedby="sort-scope">
+          <thead><tr>
+            <th class="selection-column" scope="col"><input id="select-all" type="checkbox" aria-label="Select all loaded files" title="Select all loaded files"></th>
+            <th id="heading-name" scope="col"><button id="sort-name">Name</button></th>
+            <th id="heading-size" scope="col"><button id="sort-size">Size</button></th>
+            <th id="heading-type" scope="col">Type</th>
+            <th id="heading-modified" scope="col"><button id="sort-modified">Last Modified</button></th>
+            <th id="heading-storage" scope="col"><button id="sort-storage">Storage Class</button></th>
+          </tr></thead>
+          <tbody id="objects"></tbody>
+        </table>
+        <div id="empty-objects" hidden>No objects in this folder.</div>
         <button id="more" hidden>Load more objects</button>
-        <section id="details" aria-label="Selection details">Select an object to inspect its details.</section>
-      </section>
-      <details id="transfer-panel" class="transfers-panel"><summary class="transfers-heading"><span id="transfers-title">Transfers</span><span id="transfer-summary">Transfer activity and recovery</span></summary><details id="tuning-panel" class="tuning-panel"><summary>Transfer performance</summary><div class="tuning-content"><label for="tuning-mode">Transfer tuning</label><select id="tuning-mode"><option value="auto">Automatic — adapt while transferring (default)</option><option value="observe">Observe — keep proven defaults</option><option value="fixed">Fixed — use proven defaults</option></select><p>Automatic adjusts parallel requests within the tested limit as storage and available resources change. Part sizes and recovery checkpoints stay intact. Observation reports suggested changes while keeping the proven settings.</p><p id="tuning-status" role="status">Open to load performance settings.</p><p id="tuning-explanation"></p><p id="tuning-resources"></p><p id="tuning-error" role="alert"></p></div></details><div id="transfers">No transfers yet</div></details>
+      </div>
+      <div class="object-actions" role="group" aria-label="File actions">
+        <button id="upload" data-icon="upload">Upload</button>
+        <button id="download" data-icon="download" disabled>Download</button>
+        <button id="delete" data-icon="delete" disabled>Delete</button>
+        <button id="new-folder" data-icon="new-folder">New Folder</button>
+        <button id="refresh" data-icon="refresh" title="Refresh objects">Refresh</button>
+        <div class="counts"><span id="objects-title">Objects <span id="object-count">(0)</span></span> · <span id="selection-count">No file selected</span></div>
+      </div>
     </main>
   </div>
+  <details id="transfer-panel" open>
+    <summary class="task-tabs" title="Show or hide the bottom panel">
+      <button id="tasks-tab" aria-pressed="true" aria-controls="tasks-view">Tasks <span id="task-count">(0)</span></button>
+      <button id="properties-tab" aria-pressed="false" aria-controls="details">Properties</button>
+      <span id="transfer-summary">No transfers yet</span>
+      <span data-icon="down"></span>
+    </summary>
+    <section id="tasks-view" aria-label="Tasks">
+      <div class="task-scroll">
+        <div class="task-columns" aria-hidden="true"><span>Task</span><span>Size</span><span>%</span><span>Progress</span><span>Status</span><span>Speed</span><span>Action</span></div>
+        <div id="transfers">Upload or download a file to see progress here.</div>
+        <div id="no-matches" hidden>No tasks match this filter.</div>
+      </div>
+      <div id="task-filters" role="group" aria-label="Filter tasks">
+        <button data-filter="running" data-icon="play">Running <span>(0)</span></button>
+        <button data-filter="queued" data-icon="clock">Queued <span>(0)</span></button>
+        <button data-filter="failed" data-icon="failure" class="danger">Failed <span>(0)</span></button>
+        <button data-filter="cancelled" data-icon="x">Cancelled <span>(0)</span></button>
+        <button data-filter="completed" data-icon="check">Completed <span>(0)</span></button>
+        <button data-filter="all" data-icon="list" aria-pressed="true">All <span>(0)</span></button>
+        <span id="total-speed" title="Estimated from recent progress"></span>
+      </div>
+    </section>
+    <section id="details" aria-label="Selection details" hidden>Select an object to inspect its details.</section>
+  </details>
+  <footer class="status-bar">
+    <div id="message" role="status">Add a connection to start exploring your storage.</div>
+    <span id="sort-scope">Sort applies to loaded entries</span>
+  </footer>
+  <dialog id="performance-dialog" aria-label="Transfer performance">
+    <details id="tuning-panel" class="tuning-panel"><summary>Transfer performance</summary><div class="tuning-content"><label for="tuning-mode">Transfer tuning</label><select id="tuning-mode"><option value="auto">Automatic — adapt while transferring (default)</option><option value="observe">Observe — keep proven defaults</option><option value="fixed">Fixed — use proven defaults</option></select><p>Automatic adjusts parallel requests within the tested limit as storage and available resources change. Part sizes and recovery checkpoints stay intact. Observation reports suggested changes while keeping the proven settings.</p><p id="tuning-status" role="status">Open to load performance settings.</p><p id="tuning-explanation"></p><p id="tuning-resources"></p><p id="tuning-error" role="alert"></p></div></details>
+    <form method="dialog" class="dialog-actions"><button>Close</button></form>
+  </dialog>
+  <dialog id="about-dialog" aria-labelledby="about-title">
+    <div class="dialog-heading"><h2 id="about-title">Harbor</h2><p>Browse S3 and compatible storage. Manage connections under Accounts. Credentials are stored in your operating system’s secure vault.</p></div>
+    <form method="dialog" class="dialog-actions"><button>Close</button></form>
+  </dialog>
   <dialog id="connection" aria-labelledby="connection-title"><form id="form"><div class="dialog-heading"><span class="eyebrow">STORAGE CONNECTION</span><h2 id="connection-title">New connection</h2><p id="credential-help"></p></div><div class="dialog-fields"><label>Name<input id="connection-Name" name="Name" required placeholder="e.g. Production storage"></label><label>Endpoint <span class="field-hint">Optional for AWS</span><input id="connection-Endpoint" name="Endpoint" placeholder="https://s3.example.com"></label><label>Region<input id="connection-Region" name="Region" value="us-east-1" required></label><label>Access key<input id="connection-AccessKey" name="AccessKey" type="password" required autocomplete="off"></label><label>Secret key<input id="connection-SecretKey" name="SecretKey" type="password" required autocomplete="off"></label><label>Session token <span class="field-hint">Optional</span><input id="connection-SessionToken" name="SessionToken" type="password" autocomplete="off"></label><label>Custom CA file <span class="field-hint">Absolute local path · optional</span><input id="connection-CAFile" name="CAFile"></label><label class="checkbox-label"><input id="connection-PathStyle" name="PathStyle" type="checkbox"> Path-style addressing</label><p class="credential-note">Credentials stay in your operating system’s secure vault.</p><p id="connection-error" role="alert"></p></div><div class="dialog-actions"><button type="button" id="close">Cancel</button><button id="connection-save" type="submit" class="primary">Save connection</button></div></form></dialog>
   <dialog id="bucket-dialog" aria-labelledby="bucket-title">
     <form id="bucket-form"><div class="dialog-heading"><span class="eyebrow">OBJECT STORAGE</span><h2 id="bucket-title">Create bucket</h2><p id="bucket-context"></p></div>
@@ -90,5 +211,6 @@
     </form>
   </dialog>
   <script src="/app.js"></script>
+  <script src="/workspace.js"></script>
 </body>
 </html>

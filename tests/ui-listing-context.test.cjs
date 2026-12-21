@@ -225,6 +225,72 @@ test('uncertain recursive deletion result cannot resend a consumed plan',async()
  await h.get('delete-form').onsubmit({preventDefault(){}});assert.equal(h.calls('execute-delete').length,1);
 });
 
+test('the newest bucket refresh wins in either order and clears a removed selection',async()=>{
+ for(const olderFirst of [true,false]){
+  const h=await setup(),first=deferred(),last=deferred(),requests=[first,last];
+  const row=h.row('shared.txt');await row.click();
+  h.setResponder('buckets',()=>requests.shift().promise);
+  const status=h.get('message').textContent;
+  const stale=h.context.refreshBuckets(),current=h.context.refreshBuckets();
+  const finishOld=async()=>{first.resolve(['bucket-a','bucket-b']);await stale};
+  if(olderFirst){
+   await finishOld();
+   assert.equal(h.get('message').textContent,status);
+  }
+  last.resolve(['bucket-b']);await current;
+  if(!olderFirst)await finishOld();
+  assert.equal(h.get('location').textContent,'Choose a bucket');
+  assert.equal(h.get('buckets').children.length,1);
+  assert.equal(h.get('upload').disabled,true);
+  await tryOldActions(h,row);
+ }
+});
+
+test('a stale initial load or refresh error cannot overwrite a more recent bucket selection',async()=>{
+ for(const initial of [true,false])for(const fail of [true,false]){
+  const h=await setup(),old=deferred();
+  h.setResponder('buckets',()=>old.promise);
+  const pending=initial?h.selectConnection('one'):h.context.refreshBuckets();
+  h.setResponder('buckets',()=>['bucket-b']);
+  await h.context.refreshBuckets();await h.selectBucket('bucket-b');await h.row('shared.txt').click();
+  const status=h.get('message').textContent,active=h.get('buckets').children[0];
+  if(fail)old.reject(Error('Stale request failed'));else old.resolve(['bucket-a']);
+  await pending;
+  assert.equal(h.get('buckets').children[0],active);
+  assert.equal(h.get('location').textContent,'bucket-b');
+  assert.equal(h.get('message').textContent,status);
+  assert.deepEqual(h.selected(),['shared.txt']);
+ }
+});
+
+test('a bucket mutation supersedes earlier refreshes and a later refresh supersedes auto-open',async()=>{
+ const h=await setup(),old=deferred(),created=deferred();
+ h.setResponder('buckets',()=>old.promise);
+ const pending=h.context.refreshBuckets();
+ h.setResponder('create-bucket',req=>req.Bucket);
+ h.setResponder('buckets',()=>created.promise);
+ await h.get('new-bucket').click();h.get('bucket-name').value='new-bucket';
+ const creating=h.get('bucket-form').onsubmit({preventDefault(){}});
+ await new Promise(resolve=>setImmediate(resolve));
+ old.resolve([]);await pending;
+ assert.equal(h.get('location').textContent,'bucket-a');
+ h.setResponder('buckets',()=>['bucket-b','new-bucket']);
+ await h.context.refreshBuckets();await h.selectBucket('bucket-b');
+ created.resolve(['new-bucket']);await creating;
+ assert.equal(h.get('location').textContent,'bucket-b');
+ assert.equal(h.get('buckets').children.length,2);
+
+ const beforeDelete=deferred();
+ h.setResponder('buckets',()=>beforeDelete.promise);
+ const refreshing=h.context.refreshBuckets();
+ h.setResponder('buckets',()=>['new-bucket']);
+ await h.context.refreshDeletedScope({kind:'bucket',target:{ProfileID:'one',Bucket:'bucket-b'}},{BucketDeleted:true});
+ beforeDelete.resolve(['bucket-b','new-bucket']);await refreshing;
+ assertUnavailable(h);
+ assert.equal(h.get('buckets').children.length,1);
+ assert.equal(h.get('buckets').children[0].children[0].title,'new-bucket');
+});
+
 test('create bucket validates names, cancels without mutation and opens the created bucket',async()=>{
  const h=await setup();h.setResponder('create-bucket',req=>req.Bucket);h.setResponder('buckets',()=>['bucket-a','new-bucket']);
  await h.get('new-bucket').click();assert.equal(h.get('bucket-dialog').open,true);assert.match(h.get('bucket-context').textContent,/One/);
