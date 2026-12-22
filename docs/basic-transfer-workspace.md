@@ -36,9 +36,9 @@ Shortcuts apply when the pane has focus. Text fields keep their native editing m
 
 ### Stop, resume or cancel transfers
 
-**Stop All** in **Tasks** covers running and queued work across connections, including rows hidden by filters. Wait for the stopped state before closing. Reopen the same store and choose **Start All** to resume stopped work. Harbor can reuse verified ranges or multipart uploads when the source, destination and provider still support recovery. Leave the source and partial files in place. Closing the window ends the process.
+**Stop All** in **Tasks** covers running and queued work across connections, including rows hidden by filters. Wait for the stopped state before closing. Reopen the same store and choose **Start All** to resume stopped work. Harbor can reuse verified ranges or multipart uploads when the source, destination and provider still support recovery. Leave the source and partial files in place. Close the Harbor Desktop window to exit. In browser mode, including `--no-browser`, stop the server with Ctrl+C in its terminal before reopening the store. Closing a tab leaves the server running.
 
-**Cancel All** asks you to review the unfinished tasks. **Keep transfers** backs out. Confirming cancellation affects the reviewed tasks, including stopped work. Tasks added later, completed downloads and neighboring files stay in place. Harbor cleans up its own partial data when it can verify ownership. If cleanup fails, check the task error and restore access to the original location. Check **View → Transfer history** for outcomes. **Retry** starts a new attempt for a failed or cancelled task.
+**Cancel All** shows the number of unfinished tasks across connections. **Keep transfers** backs out. Confirming cancellation affects the reviewed tasks, including stopped work. Tasks added later, completed downloads and neighboring files stay in place. Harbor cleans up its own partial data when it can verify ownership. If cleanup fails, check the task error and restore access to the original location. Check **View → Transfer history** for outcomes. **Retry** starts a new attempt for a failed or cancelled task.
 
 ### Windows taskbar progress
 

@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/zalando/go-keyring"
 )
 
 // Run from scripts/windows-acceptance.ps1. Only the unmodified, extracted
@@ -78,15 +80,23 @@ func TestPackagedWindowsRoundTrip(t *testing.T) {
 	app := NewApp()
 	app.configFile = filepath.Join(f.root, "desktop.db")
 	must(app.startup(context.Background()))
-	p, err := app.SaveProfile(Profile{Name: "Harbor ZIP fixture", Region: "us-east-1", Endpoint: f.proxy.URL, CAFile: f.ca, PathStyle: true},
-		Secret{AccessKey: "harbor-resilience", SecretKey: "synthetic-resilience-secret"})
-	must(err)
-	t.Cleanup(func() {
-		if err := app.secretDelete(credentialID(p)); err != nil {
-			t.Errorf("remove temporary test credential: %v", err)
+	func() {
+		defer func() { must(app.shutdown(context.Background())) }()
+		// SaveProfile can fail after writing the vault entry. Track the exact
+		// generated ID at staging, even if rollback later removes it too.
+		set := app.secretSet
+		app.secretSet = func(ref, value string) error {
+			t.Cleanup(func() {
+				if err := app.secretDelete(ref); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+					t.Errorf("remove temporary test credential: %v", err)
+				}
+			})
+			return set(ref, value)
 		}
-	})
-	must(app.shutdown(context.Background()))
+		_, err := app.SaveProfile(Profile{Name: "Harbor ZIP fixture", Region: "us-east-1", Endpoint: f.proxy.URL, CAFile: f.ca, PathStyle: true},
+			Secret{AccessKey: "harbor-resilience", SecretKey: "synthetic-resilience-secret"})
+		must(err)
+	}()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Minute)
 	defer cancel()
@@ -122,16 +132,38 @@ func TestPackagedWindowsRoundTrip(t *testing.T) {
 			t.Fatal("unexpected, duplicate or wrong-sized key")
 		}
 		seen[key] = true
-		target := filepath.Join(dest, key)
-		if strings.HasSuffix(key, "/") {
-			info, err := os.Lstat(target)
-			must(err)
-			if !info.IsDir() || localLink(info) {
-				t.Fatal("missing ordinary directory")
-			}
-		} else if hashGiBFile(t, target) != hashes[key] {
-			t.Fatal("download hash mismatch")
+	}
+	// Match the whole tree so a duplicate, leftover partial or nonempty
+	// "Empty" directory cannot hide behind correct hashes at expected paths.
+	must(filepath.Walk(dest, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
 		}
+		if localLink(info) || (!info.IsDir() && !info.Mode().IsRegular()) {
+			return errors.New("link or irregular entry in saved tree")
+		}
+		if path == dest {
+			return nil
+		}
+		rel, err := filepath.Rel(dest, path)
+		if err != nil {
+			return err
+		}
+		key := filepath.ToSlash(rel)
+		if info.IsDir() {
+			key += "/"
+		}
+		if !seen[key] {
+			return errors.New("unexpected local file or directory")
+		}
+		delete(seen, key)
+		if !info.IsDir() && hashGiBFile(t, path) != hashes[key] {
+			return errors.New("download hash mismatch")
+		}
+		return nil
+	}))
+	if len(seen) != 0 {
+		t.Fatalf("missing %d entries in saved tree", len(seen))
 	}
 	db, err := sql.Open("sqlite", app.configFile)
 	must(err)

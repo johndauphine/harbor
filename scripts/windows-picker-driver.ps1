@@ -108,7 +108,7 @@ public static class FixtureDrag {
  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x,int y,int cx,int cy,uint flags);
  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w,int how);
  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
- [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(long xy);
+ [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(System.Drawing.Point point);
  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr child,int flag);
  [DllImport("user32.dll")] public static extern bool GetCursorPos(out System.Drawing.Point pt);
  [DllImport("user32.dll")] public static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
@@ -118,7 +118,7 @@ public static class FixtureDrag {
  }
  [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
  public static bool Hit(int x,int y,IntPtr expected) {
-    return GetAncestor(WindowFromPoint(((long)y << 32) | (uint)x),2)==expected;
+    return GetAncestor(WindowFromPoint(new System.Drawing.Point(x,y)),2)==expected;
  }
 }
 "@
@@ -142,13 +142,19 @@ function Invoke-FixtureDrag($view){
   Start-Sleep -Milliseconds 300
   $exp=$ui::FromHandle($sourceWin)
   $node=$exp.FindAll($scope,$all)|Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.ListItem' -and $_.Current.Name -eq 'Dropped' }|Select-Object -First 1
+  if (!$node) { throw 'Cannot find the selected Dropped folder in the fixture Explorer view' }
   $from=$node.Current.BoundingRectangle
-  $target=(Find-TestControl 'upload').Current.BoundingRectangle
-  $area=(Find-TestControl 'RootWebArea').Current.BoundingRectangle
-  $sx=[int]$from.Left+42
+  $target=Find-TestControl 'file-list'
+  if (!$target) { throw 'Cannot identify the Harbor file pane' }
+  $area=$target.Current.BoundingRectangle
+  if ($from.IsEmpty -or $area.IsEmpty) { throw 'Missing fixture or file pane bounds' }
+  $sx=[int]$from.Left+[math]::Min(30,[int]($from.Width/2))
   $sy=[int]($from.Top+$from.Height/2)
-  $tx=[int]([math]::Min($area.Right,$w)-105)
-  $ty=[int]($target.Top-58)
+  $tx=[int]([math]::Min($area.Right,$w)-62)
+  $ty=[int]($area.Top+$area.Height*0.65)
+  if (!$area.Contains($tx,$ty) -or !$from.Contains($sx,$sy)) { throw 'Point outside fixture bounds' }
+  Write-Host "Fixture Explorer item $from, Harbor list $area"
+  Write-Host "Drag endpoints $sx,$sy verified $([FixtureDrag]::Hit($sx,$sy,$sourceWin)) to $tx,$ty verified $([FixtureDrag]::Hit($tx,$ty,$targetWin))"
   [void](Wait-Harbor 'drag endpoints' { [FixtureDrag]::Hit($sx,$sy,$sourceWin) -and [FixtureDrag]::Hit($tx,$ty,$targetWin) })
   if ($view.Document.SelectedItems().Count -ne 2 -or $view.Document.Folder.Self.Path -ine $source -or !$node -or $ty -lt 150 -or
     ![FixtureDrag]::Hit($sx,$sy,$sourceWin) -or ![FixtureDrag]::Hit($tx,$ty,$targetWin)){throw "Test windows unavailable $sx $sy to $tx $ty"}
@@ -177,14 +183,27 @@ function Invoke-FixtureDrag($view){
   [void][FixtureDrag]::SetThreadDpiAwarenessContext($prev) }
 }
 
-function Wait-EmptyQueue {
-    [void](Wait-Harbor 'all reviewed transfers' {
-        if (!(Find-TestName 'Failed (0)')) { throw 'A task failed or Tasks is unavailable' }
-        (Find-TestName 'Running (0)') -and (Find-TestName 'Queued (0)')
+function Wait-CompletedTasks([int]$count) {
+    # Dialog closure may precede the first poll showing the new tasks.
+    [void](Wait-Harbor 'idle task filters' {
+        if (Find-TestName 'Failed ([1-9]*)') { throw 'A task failed' }
+        Find-TestName 'All (0)'
     } 150)
+    Open-HarborCommand 'View' 'task-history'
+    $completed = New-Object System.Windows.Automation.PropertyCondition($ui::NameProperty,'Completed')
+    [void](Wait-Harbor "$count completed tasks in history" {
+        if (Find-TestName 'Failed ([1-9]*)') { throw 'A task failed' }
+        if (!(Find-TestControl 'task-history-label') -and (Find-TestName 'All (0)') -and
+            $win.FindAll($scope,$completed).Count -ne $count) {
+            Open-HarborCommand 'View' 'task-history'
+        }
+        $win.FindAll($scope,$completed).Count -eq $count -and (Find-TestName 'All (0)')
+    } 150)
+    Write-Host "Verified $count completed tasks"
+    if ($count -lt 14) { Invoke-HarborButton (Find-TestName 'All (0)') }
 }
 
-function Confirm-Review([string]$group,[int]$entries) {
+function Confirm-Review([string]$group,[int]$entries,[int]$total) {
     [void](Wait-Harbor "$group upload review" {
         (Find-TestName "Remove $group/Nested/large.bin") -and (Find-TestName "Remove $group 96.bin") -and
         (Find-TestName "Remove $group/Empty")
@@ -194,9 +213,14 @@ function Confirm-Review([string]$group,[int]$entries) {
         $_.Current.Name -like 'Remove *' -and $_.Current.Name -ne 'Remove all'
     })
     if ($buttons.Count -ne $entries) { throw "Unexpected $group draft count $($buttons.Count)" }
+    $labels = (Find-TestControl 'upload-dialog').FindAll($scope,$all) | ForEach-Object { $_.Current.Name }
+    if (!($labels -like 'Harbor ZIP fixture*') -or $labels -notcontains "s3://$Bucket/" -or
+        !($labels -like 'Files with the same object key will be replaced.*')) {
+        throw 'Incorrect upload connection, destination or overwrite warning'
+    }
     Invoke-HarborButton (Find-TestControl 'upload-confirm')
     [void](Wait-Harbor 'queue files' { !(Find-TestControl 'upload-dialog') } 120)
-    Wait-EmptyQueue
+    Wait-CompletedTasks $total
     Write-Host "Reviewed and completed $group batch"
 }
 
@@ -210,7 +234,7 @@ Set-TestDialog ('"'+$Folder+'\Picked\Picked 96.bin" "'+$Folder+'\Picked\Second.t
 [void](Wait-Harbor 'multiple files' { Find-TestName 'Remove Second.txt' })
 Invoke-HarborButton (Find-TestControl 'upload-add-folder')
 Set-TestDialog "$Folder\Picked\Picked"
-Confirm-Review 'Picked' 5
+Confirm-Review 'Picked' 5 4
 
 $shell = New-Object -ComObject Shell.Application
 $source = Join-Path $Folder 'Dropped'
@@ -233,7 +257,7 @@ $view = Wait-Harbor 'fixture Explorer window' {
 }
 try {
     Invoke-FixtureDrag $view
-    Confirm-Review 'Dropped' 4
+    Confirm-Review 'Dropped' 4 7
 } finally {
     Close-FixtureView $view $source
 }
@@ -244,8 +268,7 @@ $chosen = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pat
 if ($chosen -ine "$Folder\Save") { throw 'Unexpected download location' }
 Invoke-HarborButton (Find-TestControl 'save-confirm')
 [void](Wait-Harbor 'downloads submitted' { !(Find-TestControl 'save-dialog') } 60)
-Wait-EmptyQueue
-Open-HarborCommand 'View' 'task-history'
+Wait-CompletedTasks 14
 $show = Wait-Harbor 'saved Unicode item' { Find-TestName 'Show in Explorer*Picked*Nested*#2.txt' }
 Invoke-HarborButton $show
 $expected = Get-ChildItem -LiteralPath "$Folder\Save\Picked\Nested" -Filter '*.txt'

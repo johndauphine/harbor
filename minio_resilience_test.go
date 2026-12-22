@@ -818,6 +818,8 @@ func TestMinIOResilienceProcessRecovery(t *testing.T) {
 						t.Fatal("graceful exit failed:", err)
 					}
 				case <-time.After(35 * time.Second):
+					_ = worker.cmd.Process.Kill()
+					<-done // Join the sole Wait before cleanup checks ProcessState.
 					t.Fatal("Harbor did not exit within shutdown budget")
 				}
 				f.setFault("")

@@ -7,7 +7,7 @@ Use the [workspace guide](basic-transfer-workspace.md) for user-facing steps. Th
 | Environment | Evidence and scope |
 | --- | --- |
 | Native x64, Windows 11 | Local unmodified Wails desktop executable extracted from a development ZIP. The real picker, Explorer drag, whole-bucket download, Unicode selection and browser-server checks passed with disposable MinIO. Seven SHA-256 matches, six folder markers and 14 unique completed tasks. |
-| Native ARM64, Windows 11 | The [first hosted run](https://github.com/johndauphine/harbor/actions/runs/51153033087) completed the picker batch and timed out locating the Explorer fixture. The runner's temporary path used an 8.3 alias. The test now supplies a long path to both processes. |
+| Native ARM64, Windows 11 | The [first hosted run](https://github.com/johndauphine/harbor/actions/runs/51153033087) completed the picker batch. Using a long temporary path let the [next run](https://github.com/johndauphine/harbor/actions/runs/51155085666) find Explorer. Drag endpoint verification stopped the test on the 1024×768 desktop. The driver now uses the actual file pane bounds. |
 | x64 emulated on ARM64 | The [earlier Shell-view harness](https://github.com/johndauphine/harbor/pull/25) verified mixed drops and hashes. No emulated packaged pass is inferred. |
 | Cross-compilation | A Wails build for the other architecture proves compilation only. |
 
@@ -21,7 +21,7 @@ From the repository root run
 pwsh -NoProfile -File .\scripts\windows-acceptance.ps1 -Automate
 ```
 
-The [script](../scripts/windows-acceptance.ps1) builds the committed revision in a temporary folder using Wails v2.15.0 and the [desktop packaging layout](../RELEASE.md#windows-desktop-packages). It retains development version properties, checks the extracted executable's version and runs that executable in both modes. The test builds a pinned MinIO from source on first use. For repeated runs, supply `-MinioBinary` with the absolute path to a trusted local build. No cloud account, existing Harbor store or manually configured bucket is required.
+The [script](../scripts/windows-acceptance.ps1) builds the committed revision in a temporary folder using Wails v2.15.0 and the [desktop packaging layout](../RELEASE.md#windows-desktop-packages). It retains development version properties, checks the extracted executable's version and runs that executable in both modes. By default the test builds pinned MinIO source with the Go module and build caches. For repeated runs, supply `-MinioBinary` with the absolute path to a trusted local build. No cloud account, existing Harbor store or manually configured bucket is required.
 
 The fixture creates a loopback S3 endpoint behind a temporary TLS proxy, a random bucket, new databases, a temporary WebView2 profile and a synthetic Windows credential. Normal test cleanup removes the credential and temporary data. A forced termination can interrupt cleanup. The build directory, ZIP and report remain under the printed test output directory. Return **only** `result.txt` and the failing step or any observed stalls. Keep session URLs, paths, stores, screenshots and raw logs private. Missing verification or a nonzero exit counts as incomplete.
 
@@ -32,7 +32,7 @@ Omit `-Automate`. In the printed source directory, both trees include a 96 MiB f
 1. Open **Harbor ZIP fixture** and its test bucket. Choose **Files → Upload files**, select both loose files in `Picked`, then **Add folder** and select the inner `Picked` folder. Check five review entries, the destination and overwrite warning. Choose **Upload** once and wait for Tasks to settle.
 2. In Explorer, select the loose file and the folder inside the outer `Dropped` directory together. Drag them to Harbor's file list. Check four review entries. Submit once. Confirm the window remains responsive through both large transfers and no tasks fail.
 3. Download the entire bucket to the empty `Save` directory using **Select Folder** and **Save here**. Wait for completion. In **View → Transfer history**, use **Show in Explorer** for `Picked/Nested/Résumé, 東京 (1) & #2.txt`. Check the single selected item and confirm no application opens. Close the test window normally.
-4. Check for `ZIP_VERIFIED`. The Go test compares the exact MinIO keys and sizes, all directory markers and local folders, the seven downloaded file hashes and one completed upload and download per file in the journal. In manual mode also report picker, drag, responsiveness and selection observations. The data checks alone cannot establish how the files were chosen.
+4. Check for `ZIP_VERIFIED`. The driver checks the review labels and waits for 4, 7 and 14 completed history rows. The Go test compares the exact MinIO keys and sizes, all directory markers, the complete saved tree, the seven downloaded file hashes and one completed upload and download per file in the journal. In manual mode also report picker, drag, responsiveness and selection observations. The data checks alone cannot establish how the files were chosen.
 
 ### Coverage outside the packaged run
 
