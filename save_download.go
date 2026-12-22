@@ -168,6 +168,13 @@ func (a *App) QueueDownloadTo(profile, bucket, key, directory, name string, over
 }
 
 func (a *App) queueDownloadTo(batch *transferBatch, profile, bucket, key, directory, name string, overwrite bool, expected ...string) (SaveResult, error) {
+	identity := ""
+	if len(expected) > 0 {
+		identity = expected[0]
+	}
+	if err := batch.check("download", profile, bucket, identity); err != nil {
+		return SaveResult{}, err
+	}
 	if !validSaveName(name) || !filepath.IsAbs(directory) {
 		return SaveResult{}, errors.New("Choose a folder and enter a filename without slashes")
 	}
@@ -188,10 +195,6 @@ func (a *App) queueDownloadTo(batch *transferBatch, profile, bucket, key, direct
 		}
 	} else if !os.IsNotExist(err) {
 		return SaveResult{}, err
-	}
-	identity := ""
-	if len(expected) > 0 {
-		identity = expected[0]
 	}
 	id, err := a.queueBatchDownload(batch, profile, bucket, key, downloadTarget{Path: destination, Overwrite: overwrite, ConnectionIdentity: identity})
 	return SaveResult{ID: id, Path: destination}, err

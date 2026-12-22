@@ -139,7 +139,7 @@ function fixtureAPI() {
    value = {ID:'fixture-download',Path:request.Path+'/'+request.Name,NeedsOverwrite:!!fixture.existing&&!request.Overwrite};
   }
   else if(route==='create-folder'){(fixture.created??=[]).push(request);value=request.Prefix+request.Key+'/';}
-  else if (route === 'upload-folder') { (fixture.markers ??= []).push(request); value = null; }
+  else if (route === 'upload-folder') { if(fixture.onMarker)await fixture.onMarker(request);(fixture.markers ??= []).push(request); value = null; }
   else if (route === 'upload-local') { if(fixture.onUpload)await fixture.onUpload(request);fixture.uploads.push(request); value = 'fixture-upload'; }
 
   else if (route === 'retry' || route === 'cancel') {
@@ -619,6 +619,43 @@ test('a failed batch start leaves the upload draft intact, and a failed finish n
  assert.deepEqual(fixture.entries.map(r=>r[1]),['second','second','second']);
  assert.deepEqual(fixture.batches[2],{ID:'second',Folders:1,Failed:0,Skipped:0,Stopped:false});
  assert.equal(get('upload-dialog').open,false);assert.match(get('message').textContent,/Check Tasks/);
+ assert.deepEqual(fixture.batches[3],fixture.batches[2]);
+ fixture.onBatch=null;
+ await vm.runInContext("transfers();",context);
+ assert.doesNotMatch(get('message').textContent,/Check Tasks/);
+ assert.deepEqual(fixture.batches.at(-1),fixture.batches[2]);
+ const total=fixture.batches.length;
+ await vm.runInContext("transfers();",context);
+ assert.equal(fixture.batches.length,total);assert.equal(fixture.entries.length,3);
+});
+test('a dropped first batch close retries the same summary without repeating a download',async()=>{
+ const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
+ fixture.onSavePick=()=>({ID:'native',Path:'C:\\dest',Name:'A'});
+ fixture.onBatch=r=>{if(!r.ID)return 'token';if(fixture.batches.length===2)throw Error('offline');return ''};
+ await vm.runInContext("saveDownload([{Key:'A',ProfileID:profile,Bucket:bucket,ConnectionIdentity:listingContext.ConnectionIdentity}])",context);
+ await get('save-form').onsubmit({preventDefault(){}});
+ assert.equal(fixture.batches.length,3);assert.deepEqual(fixture.batches[1],fixture.batches[2]);
+ assert.equal(fixture.downloads.length,1);assert.equal(get('save-dialog').open,false);
+ assert.doesNotMatch(get('message').textContent,/Check Tasks/);
+});
+test('Stop during a marker request preserves unqueued children and counts a finished empty folder once',async()=>{
+ for(const empty of [false,true]){
+  const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
+  get('upload').click();await settle();
+  vm.runInContext(empty?"addUploadFiles([emptyUploadFolder('Tree')])":"addUploadFiles([{file:{name:'a.txt',size:1},path:'Tree/a.txt',ticket:'only'}])",context);
+  let release;fixture.onMarker=()=>new Promise(resolve=>release=resolve);
+  const pending=get('upload-form').onsubmit({preventDefault(){}});await settle();
+  get('upload-cancel').click();release();await pending;
+  assert.equal(fixture.markers.length,1);assert.equal(fixture.uploads.length,0);
+  assert.equal(fixture.batches[1].Folders,Number(empty));assert.equal(fixture.batches[1].Stopped,true);
+  assert.equal(get('upload-rows').children.length,Number(!empty));
+  assert.equal(get('upload-dialog').open,!empty);
+  if(!empty){
+   assert.doesNotMatch(get('message').textContent,/completed/i);
+   assert.match(get('upload-error').textContent,/Stopped adding/);
+   assert.equal(vm.runInContext("selectedKeys.has('report.txt')",context),true);
+  }
+ }
 });
 test('Save folder buttons navigate without submitting; Save here queues the chosen folder (DOM activation model)', async () => {
  const {document, fixture} = await modelFixture(); await exerciseSave(document, fixture, assert.ok);

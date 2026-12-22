@@ -17,9 +17,18 @@ async function beginDesktopBatch(Direction,{ProfileID,Bucket,ConnectionIdentity}
  if(!id)throw Error('Unable to start transfer review. No transfers were queued.');
  return id;
 }
+// Only the close message is repeatable. A lost reply must never replay a file,
+// folder marker or overwrite decision. Retry on the next healthy Tasks poll
+// as well if the private transport is still down after two attempts.
+const pendingBatchEnds=new Map();
+const batchTrackingWarning='Unable to finish batch tracking. Check Tasks before retrying.';
 async function finishDesktopBatch(ID,Folders,Failed,Skipped,Stopped){
- try{await api('desktop-batch',{ID,Folders,Failed,Skipped,Stopped});return ''}
- catch{return 'Unable to finish batch tracking. Check Tasks before retrying.'}
+ const end={ID,Folders,Failed,Skipped,Stopped};
+ for(let i=0;i<2;i++){
+  try{await api('desktop-batch',end);return ''}catch{}
+ }
+ pendingBatchEnds.set(ID,end);
+ return batchTrackingWarning;
 }
 function message(s){$('message').textContent=s;$('message').className=/credential cleanup (?:is )?pending/i.test(s)?'status-warning':/failed|error|unable|could not|denied/i.test(s)?'status-error':/completed|saved|deleted|created/i.test(s)?'status-success':''}function action(fn){return async()=>{try{await fn()}catch(e){message(e.message)}}}function button(text,fn){const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=action(async()=>{await fn()});return b}function formatBytes(value){
  const bytes=Math.max(0,Number(value)||0),units=['B','KiB','MiB','GiB','TiB'];
@@ -628,8 +637,9 @@ $('upload-form').onsubmit=async e=>{
     await api('upload-folder',{...target,Key:key},undefined,batchID);
     markers.add(key);
    }
+   // A Stop while the final marker was in flight cannot undo its creation.
+   if(item.folder&&markers.has(target.Prefix+item.path+'/')){item.status='Created';status.textContent=status.title=item.status;continue}
    if(uploadStop){item.status='Ready';break}
-   if(item.folder){item.status='Created';status.textContent=status.title=item.status;continue}
    let transferID;
    if(item.ticket)transferID=await api('upload-local',{...target,Key:target.Prefix+item.path,Ticket:item.ticket},undefined,batchID);
    else{
@@ -651,15 +661,17 @@ $('upload-form').onsubmit=async e=>{
  else $('upload-error').textContent=(uploadStop?'Stopped adding uploads. Already queued transfers continue in Tasks.\n':'')+errors.join('\n');
  // Finalize this draft before awaiting status refresh: the user can now open a
  // different draft, which this completed operation must never close or modify.
- const finishedGeneration=uploadGeneration;
+ const finishedGeneration=uploadGeneration,allCreated=!uploadItems.length;
  if(queued){message(queued+' '+(queued===1?'upload':'uploads')+' queued');try{await transfers()}catch(error){if(uploadGeneration===finishedGeneration)message('Uploads were queued, but transfer status could not be refreshed: '+error.message)}}
  // Queued files refresh on completion. Only a marker-only operation needs
  // an independent refresh. Otherwise a second request can undo a new choice.
  if(markers.size&&!queued&&uploadGeneration===finishedGeneration&&currentListing()&&target.ProfileID===profile&&target.Bucket===bucket&&target.Prefix===prefix&&target.ConnectionIdentity===listingContext.ConnectionIdentity){
-  try{const hint=await refreshAfterUpload(reviewedSelection===selectionRevision);if(!errors.length)message('Folder upload completed. '+hint)}
-  catch(e){message('Folder listing refresh failed: '+e.message)}
+  try{
+   const hint=await refreshAfterUpload(allCreated&&reviewedSelection===selectionRevision);
+   if(uploadGeneration===finishedGeneration)message((allCreated?'Folder upload completed. ':'Partial folder upload. Review the remaining uploads. ')+hint);
+  }catch(e){if(uploadGeneration===finishedGeneration)message('Folder listing refresh failed: '+e.message)}
  }
- if(trackingError&&uploadGeneration===finishedGeneration)message(trackingError);
+ if(trackingError&&pendingBatchEnds.has(batchID)&&uploadGeneration===finishedGeneration)message(trackingError);
 };
 async function refreshAfterUpload(resetSelection){
  // Don't replace multiple loaded pages with the first page, or supersede
@@ -919,6 +931,10 @@ async function transfers(){
  pollingTransfers=true;
  try{
   const list=await api('transfers');
+  for(const [id,end] of pendingBatchEnds){
+   try{await api('desktop-batch',end);pendingBatchEnds.delete(id)}catch{break}
+  }
+  if(!pendingBatchEnds.size&&$('message').textContent===batchTrackingWarning)message('');
   const focused=document.activeElement?.closest?.('.transfer-row')?document.activeElement:null;
   if(pollWarning&&$('message').textContent===pollWarning)message('');
   pollWarning='';

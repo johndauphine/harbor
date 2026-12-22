@@ -182,6 +182,10 @@ func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.H
 				return
 			}
 			expected := r.URL.Query().Get("identity")
+			if err := requestBatch(r.Context()).check("upload", profile, bucket, expected); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
 			if expected == "" {
 				http.Error(w, "Connection identity required; refresh and review the destination", 400)
 				return
@@ -353,6 +357,9 @@ func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.H
 			}
 			chooser.release(in.Tickets)
 		case "/api/upload-local":
+			if err = requestBatch(r.Context()).check("upload", scope.ProfileID, scope.Bucket, scope.ConnectionIdentity); err != nil {
+				break
+			}
 			if in.Path != "" {
 				err = fmt.Errorf("Choose local files in the upload dialog")
 				break

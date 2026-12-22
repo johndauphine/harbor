@@ -130,7 +130,19 @@ func TestBatchEndAndLateResults(t *testing.T) {
 	if p, e := a.batchProgress(now); p.mode != progressClear || len(e) != 0 {
 		t.Fatal("replayed on reload")
 	}
-	start("one", 1)
+	unclaimed := start("one", 1)
+	if p, e := a.batchProgress(now.Add(time.Minute)); p.mode != progressClear || len(e) != 0 || a.batches.live[unclaimed.id] != nil {
+		t.Fatalf("lost start reply left stale progress: %+v %+v", p, e)
+	}
+	b = start("one", 1)
+	_, finish, err := a.batchItem(r, b.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(false)
+	if p, e := a.batchProgress(now.Add(time.Minute)); p.mode != progressUnknown || len(e) != 0 {
+		t.Fatalf("expired pending overwrite review: %+v %+v", p, e)
+	}
 	if p, e := a.batchProgress(now.Add(3 * time.Hour)); p.mode != progressError || len(e) != 1 || e[0].Failed == 0 {
 		t.Fatal("abandoned review")
 	}
@@ -150,7 +162,7 @@ func TestBatchPreservesAttemptResults(t *testing.T) {
 	a.retryBatchLocked(&task, previous)
 	task.Status = "completed"
 	p, events := a.batchProgress(time.Now())
-	if len(events) != 2 || p.mode != progressError {
+	if len(events) != 2 || p.mode != progressClear {
 		t.Fatalf("attempts: %v %+v", p, events)
 	}
 	for _, e := range events {
@@ -160,6 +172,60 @@ func TestBatchPreservesAttemptResults(t *testing.T) {
 	}
 	if len(a.batches.live) != 0 {
 		t.Fatal("retained terminal batches")
+	}
+}
+
+func TestBatchProgressOmitsCancelledAndRetriedAttempts(t *testing.T) {
+	a, start := newBatchFixture(t)
+	now := time.Now()
+	b := start("one", 3)
+	b.jobs["cancel"] = &Transfer{Status: "cancelled", Total: 1000, Done: 100}
+	b.jobs["fail"] = &Transfer{ID: "fail", ProfileID: "one", Status: "failed", Total: 1000}
+	active := &Transfer{ID: "live", Status: "running", Total: 10, Done: 5}
+	b.jobs["live"] = active
+	if err := a.finishBatch(batchRequest{ID: b.id}); err != nil {
+		t.Fatal(err)
+	}
+	if p, e := a.batchProgress(now); p != (desktopProgress{progressError, 500}) || len(e) != 0 {
+		t.Fatalf("inactive files skewed byte progress: %v %+v", p, e)
+	}
+	active.Status = "stopped"
+	if p, e := a.batchProgress(now); p.mode != progressError || len(e) != 1 || e[0].Failed != 1 || e[0].Stopped != 1 || e[0].Cancelled != 1 {
+		t.Fatalf("original outcomes: %v %+v", p, e)
+	}
+	task := b.jobs["fail"]
+	previous := *task
+	task.Status = "queued"
+	a.retryBatchLocked(task, previous)
+	task.Status = "completed"
+	if p, e := a.batchProgress(now); p != (desktopProgress{progressPaused, 500}) || len(e) != 1 || e[0].Completed != 1 {
+		t.Fatalf("retry did not restore paused state: %v %+v", p, e)
+	}
+	active.Status = "running"
+	if p, e := a.batchProgress(now); p != (desktopProgress{progressNormal, 500}) || len(e) != 0 {
+		t.Fatalf("resume retained stale attempts: %v %+v", p, e)
+	}
+	active.Status = "completed"
+	if p, e := a.batchProgress(now); p.mode != progressClear || len(e) != 0 {
+		t.Fatalf("stale failure after completion: %v %+v", p, e)
+	}
+}
+
+type disconnectedBatchWriter struct{ *httptest.ResponseRecorder }
+
+func (disconnectedBatchWriter) Write([]byte) (int, error) { return 0, context.Canceled }
+
+func TestBatchLostStart(t *testing.T) {
+	a, _ := newBatchFixture(t)
+	identity, _ := a.connectionIdentity("one")
+	body, err := json.Marshal(batchRequest{Direction: "upload", Bucket: "bucket", ProfileID: "one", ConnectionIdentity: identity, Count: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := disconnectedBatchWriter{httptest.NewRecorder()}
+	a.serveBatch(w, httptest.NewRequest("POST", "/api/desktop-batch", bytes.NewReader(body)))
+	if w.Code != 200 || len(a.batches.live) != 0 {
+		t.Fatalf("lost start leaked a reservation: %d, %d", w.Code, len(a.batches.live))
 	}
 }
 
@@ -224,10 +290,17 @@ func TestBatchDesktopTransport(t *testing.T) {
 		t.Fatal("reported before seal")
 	}
 	post("desktop-batch", "", batchRequest{ID: token, Folders: 1}, 200, nil)
+	// Lost close acknowledgement. Even a changed duplicate cannot rewrite
+	// the accepted summary, or resurrect it after retirement.
+	post("desktop-batch", "", batchRequest{ID: token, Failed: 1}, 200, nil)
 	post("upload-folder", token, entry, 400, nil)
 	p, e := a.batchProgress(time.Now())
 	if p.mode != progressClear || len(e) != 1 || e[0].Failed != 0 || e[0].Markers != 1 || e[0].Folders != 1 || writes.Load() != 1 {
 		t.Fatalf("marker-only %v %v", p, e)
+	}
+	post("desktop-batch", "", batchRequest{ID: token, Folders: 1}, 200, nil)
+	if p, e := a.batchProgress(time.Now()); p.mode != progressClear || len(e) != 0 || writes.Load() != 1 {
+		t.Fatalf("duplicate result after close retry %v %v", p, e)
 	}
 	input.Direction = "download"
 	input.Count = 2
@@ -254,6 +327,26 @@ func TestBatchDesktopTransport(t *testing.T) {
 	if p, e := a.batchProgress(time.Now()); p.mode != progressClear || len(e) != 1 || e[0].Completed != 1 || e[0].Skipped != 1 || e[0].Failed != 0 {
 		t.Fatalf("skipped download %v %v", p, e)
 	}
+	// Wrong batch scope must fail before disclosing overwrite state,
+	// touching a local grant, or reading an upload body.
+	post("desktop-batch", "", input, 200, &token)
+	entry["Bucket"] = "other"
+	for _, route := range []string{"download", "upload-local"} {
+		var response map[string]string
+		post(route, token, entry, 400, &response)
+		if !strings.Contains(response["error"], "match the transfer review") {
+			t.Fatalf("%s checked the wrong scope too late: %v", route, response)
+		}
+	}
+	body := strings.NewReader("do not stage")
+	raw := httptest.NewRequest("POST", "http://wails.localhost/api/upload?key=upload&profile="+profile.ID+"&bucket=bucket&identity="+profile.Identity, body)
+	raw.Header.Set("X-Harbor-Batch", token)
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, raw)
+	if response.Code != 400 || !strings.Contains(response.Body.String(), "match the transfer review") || body.Len() != len("do not stage") {
+		t.Fatal("mismatched batch reached upload staging")
+	}
+	post("desktop-batch", "", batchRequest{ID: token}, 200, nil)
 	browser := webHandler(a, "localhost", "session")
 	r := httptest.NewRequest("POST", "http://localhost/api/desktop-batch", strings.NewReader("{}"))
 	r.Header.Set("Authorization", "Bearer session")

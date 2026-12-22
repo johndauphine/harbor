@@ -21,7 +21,7 @@ type transferBatch struct {
 	id, direction, profile, bucket, identity       string
 	expected                                       int
 	jobs                                           map[string]*Transfer
-	adding, quiet                                  bool
+	adding, submitted, quiet                       bool
 	inFlight                                       int
 	last                                           time.Time
 	preparationFailures, skipped, markers, folders int
@@ -95,11 +95,16 @@ func (a *App) startBatch(in batchRequest) (string, error) {
 }
 
 func (a *App) finishBatch(in batchRequest) error {
+	if !validTransferID(in.ID) {
+		return errors.New("Invalid transfer review")
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	b := a.batches.live[in.ID]
 	if b == nil || !b.adding {
-		return errors.New("This transfer review has ended")
+		// The response may have been lost even after the monitor retired
+		// this batch. A repeated close cannot change or resurrect it.
+		return nil
 	}
 	if in.Skipped < 0 || in.Skipped > b.expected || in.Failed < 0 || in.Failed > b.expected || in.Folders < 0 || in.Folders > b.expected {
 		return errors.New("Invalid transfer summary")
@@ -141,7 +146,13 @@ func (a *App) serveBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(token)
+	if json.NewEncoder(w).Encode(token) != nil && token != "" {
+		a.mu.Lock()
+		if b := a.batches.live[token]; b != nil && !b.submitted {
+			delete(a.batches.live, token)
+		}
+		a.mu.Unlock()
+	}
 }
 
 // Record failures even if the page disappears or loses the response. The
@@ -165,6 +176,7 @@ func (a *App) batchItem(r *http.Request, token string) (*http.Request, func(bool
 	if b == nil || !b.adding {
 		return nil, nil, errors.New("This transfer review has ended")
 	}
+	b.submitted = true
 	b.inFlight++
 	return r.WithContext(context.WithValue(r.Context(), batchContextKey{}, b)), func(failed bool) {
 		a.mu.Lock()
@@ -283,6 +295,15 @@ func (a *App) batchProgress(now time.Time) (desktopProgress, []batchSummary) {
 	var active, unknown, paused, failed bool
 	var done, total float64
 	for token, b := range a.batches.live {
+		// A lost start response leaves the page without a token to close.
+		// Before the first item there is no progress or user decision to
+		// wait for. Retire unused reservations silently and promptly.
+		if b.adding && !b.submitted && len(b.jobs) == 0 {
+			if now.Sub(b.last) >= 30*time.Second {
+				delete(a.batches.live, token)
+			}
+			continue
+		}
 		if b.adding && b.inFlight == 0 && now.Sub(b.last) >= 2*time.Hour {
 			b.adding = false
 			b.preparationFailures++
@@ -295,7 +316,7 @@ func (a *App) batchProgress(now time.Time) (desktopProgress, []batchSummary) {
 			accounted := len(b.jobs) + b.retiredFailures + b.retiredCancels + b.folders + b.skipped + prepFailures
 			report.Interrupted = b.interrupted && accounted < b.expected
 			if b.markers < b.folders || accounted > b.expected || accounted < b.expected && !b.interrupted {
-				report.Failed = max(report.Failed, 1)
+				report.Failed = max(report.Failed, b.retiredFailures+1)
 			}
 		}
 		running, unmeasured := false, false
@@ -310,8 +331,10 @@ func (a *App) batchProgress(now time.Time) (desktopProgress, []batchSummary) {
 				}
 			case "failed":
 				report.Failed++
+				continue
 			case "cancelled":
 				report.Cancelled++
+				continue
 			case "stopped":
 				report.Stopped++
 			default:
@@ -323,6 +346,9 @@ func (a *App) batchProgress(now time.Time) (desktopProgress, []batchSummary) {
 				bytes += float64(min(max(t.Done, 0), t.Total))
 			}
 		}
+		// Keep the original failure in its batch's one-time report, but
+		// only the new attempt contributes to current taskbar state.
+		unresolved := report.Failed > b.retiredFailures
 		if !preparing && !running {
 			if !b.quiet {
 				reports = append(reports, report)
@@ -330,7 +356,7 @@ func (a *App) batchProgress(now time.Time) (desktopProgress, []batchSummary) {
 			}
 			if report.Stopped == 0 {
 				delete(a.batches.live, token)
-				if report.Failed > 0 {
+				if unresolved {
 					a.batches.errorUntil = now.Add(4 * time.Second)
 				}
 				continue
@@ -339,7 +365,7 @@ func (a *App) batchProgress(now time.Time) (desktopProgress, []batchSummary) {
 		active = active || preparing || running
 		unknown = unknown || preparing || unmeasured
 		paused = paused || report.Stopped > 0
-		failed = failed || report.Failed > 0
+		failed = failed || unresolved
 		done += bytes
 		total += size
 	}
