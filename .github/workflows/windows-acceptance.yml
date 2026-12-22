@@ -1,0 +1,37 @@
+name: Windows desktop acceptance
+
+on:
+  push:
+    branches: [codex/windows-acceptance]
+    paths:
+      - .github/workflows/windows-acceptance.yml
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  desktop:
+    runs-on: windows-11-arm
+    timeout-minutes: 5
+    steps:
+      - name: Check native architecture and desktop session
+        shell: pwsh
+        run: |
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class DesktopProbe {
+              [DllImport("user32.dll")] public static extern IntPtr GetShellWindow();
+              [DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+              [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr desktop);
+              [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+          }
+          '@
+          $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          $session = (Get-Process -Id $PID).SessionId
+          $desktop = [DesktopProbe]::OpenInputDesktop(0,$false,1)
+          $shell = [DesktopProbe]::GetShellWindow()
+          $interactive = [Environment]::UserInteractive -and $session -gt 0 -and $desktop -ne 0
+          if ($desktop -ne 0) { [void][DesktopProbe]::CloseDesktop($desktop) }
+          Write-Host "OS $arch, session $session, interactive $interactive, Explorer shell $($shell -ne 0), monitors $([DesktopProbe]::GetSystemMetrics(80))"
+          if ($arch -ne 'Arm64') { throw 'Expected a native ARM64 runner' }
