@@ -42,7 +42,7 @@ func revealSavedFile(t Transfer, selectItem func(string) error) error {
 			return errRevealChanged
 		}
 	}
-	var parent saveFileID
+	var parent historyFileID
 	for i := 0; i <= len(parts); i++ {
 		if i > 0 {
 			dir = filepath.Join(dir, parts[i-1])
@@ -65,18 +65,36 @@ func revealSavedFile(t Transfer, selectItem func(string) error) error {
 			(info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0) != (i < len(parts)) {
 			return errRevealChanged
 		}
-		id := windowsFileID(info)
+		if i < len(parts)-1 {
+			continue
+		}
+		id, err := historyHandleIdentity(handle)
+		if err != nil {
+			return errRevealChanged
+		}
 		if i < len(parts) {
 			parent = id
 			continue
 		}
-		actual := saveSnapshot{Root: parent, Exists: true, File: id,
+		actual := savedDownload{Parent: parent, File: id,
 			Size: int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow), Modified: info.LastWriteTime.Nanoseconds()}
 		if actual != *t.saved {
 			return errRevealChanged
 		}
+		// Explorer normalizes case. Ask the verified handle for the exact
+		// spelling to compare with the PIDL, including on case-sensitive NTFS.
+		buf := make([]uint16, 32768)
+		n, err := windows.GetFinalPathNameByHandle(handle, &buf[0], uint32(len(buf)), 0)
+		if err != nil || n == 0 || n >= uint32(len(buf)) {
+			return errRevealChanged
+		}
+		canonical, ok := strings.CutPrefix(windows.UTF16ToString(buf[:n]), "\\\\?\\")
+		if !ok || !strings.EqualFold(canonical, path) {
+			return errRevealChanged
+		}
+		return selectItem(canonical)
 	}
-	return selectItem(path)
+	return errRevealChanged
 }
 
 var explorerShell = windows.NewLazySystemDLL("shell32.dll")
@@ -85,6 +103,16 @@ var explorerShell = windows.NewLazySystemDLL("shell32.dll")
 // and selects the item. Never pass a command line or invoke a file verb.
 // https://learn.microsoft.com/windows/win32/api/shlobj_core/nf-shlobj_core-shopenfolderandselectitems
 func selectExplorerItem(path string) error {
+	return withExplorerItem(path, func(pidl unsafe.Pointer) error {
+		result, _, _ := explorerShell.NewProc("SHOpenFolderAndSelectItems").Call(uintptr(pidl), 0, 0, 0)
+		if int32(result) != 0 {
+			return errors.New("Windows Explorer could not select the item")
+		}
+		return nil
+	})
+}
+
+func withExplorerItem(path string, selectItem func(unsafe.Pointer) error) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := initializePickerSTA(); err != nil {
@@ -109,9 +137,5 @@ func selectExplorerItem(path string) error {
 	if ok == 0 || windows.UTF16ToString(buf) != path {
 		return errRevealChanged
 	}
-	result, _, _ = explorerShell.NewProc("SHOpenFolderAndSelectItems").Call(uintptr(pidl), 0, 0, 0)
-	if int32(result) != 0 {
-		return errors.New("Windows Explorer could not select the item")
-	}
-	return nil
+	return selectItem(pidl)
 }

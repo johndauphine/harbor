@@ -9,14 +9,27 @@ import (
 	"path/filepath"
 )
 
+// History can outlive a rename and a restart. Keep its identity evidence
+// separate from the overwrite review format used by existing checkpoints.
+type savedDownload struct {
+	Parent, File   historyFileID
+	Size, Modified int64
+}
+
+type historyFileID struct {
+	Volume, Low, High uint64
+}
+
+func (id historyFileID) valid() bool { return id.Low != 0 || id.High != 0 }
+
 // Take the ID from the worker's own handle, never from a later lookup of
 // SavedPath. Failure to obtain proof disables Reveal without failing a save.
 func (t Transfer) identifyDownload(f *os.File) {
 	if t.saved == nil {
 		return
 	}
-	*t.saved = saveSnapshot{}
-	if file, err := saveFileIdentity(f); err == nil {
+	*t.saved = savedDownload{}
+	if file, err := historyFileIdentity(f); err == nil {
 		t.saved.File = file
 	}
 }
@@ -24,7 +37,7 @@ func (t Transfer) identifyDownload(f *os.File) {
 // After closing the writer, its final size and write time are available.
 // For a tree download the immediate parent can differ from the chosen root.
 func (t Transfer) identifyDestination(root *os.Root, staged, name string) {
-	if t.saved == nil || t.saved.File.Index == 0 {
+	if t.saved == nil || !t.saved.File.valid() {
 		return
 	}
 	info, err := root.Lstat(staged)
@@ -36,10 +49,9 @@ func (t Transfer) identifyDestination(root *os.Root, staged, name string) {
 		return
 	}
 	defer parent.Close()
-	dir, err := saveFileIdentity(parent)
-	if err == nil && dir.Index != 0 {
-		t.saved.Root, t.saved.Size, t.saved.Modified = dir, info.Size(), info.ModTime().UnixNano()
-		t.saved.Exists = true
+	dir, err := historyFileIdentity(parent)
+	if err == nil {
+		t.saved.Parent, t.saved.Size, t.saved.Modified = dir, info.Size(), info.ModTime().UnixNano()
 	}
 }
 
@@ -47,7 +59,7 @@ func (t Transfer) canReveal() bool {
 	return t.Direction == "download" && t.Status == "completed" && !t.OpenCopy &&
 		t.destination != nil && !t.destination.OpenCopy && t.SaveError == "" &&
 		t.SavedPath != "" && t.SavedPath == t.destination.Path && !t.SavedAt.IsZero() &&
-		t.saved != nil && t.saved.Exists && t.saved.File.Index != 0 && t.saved.Root.Index != 0 &&
+		t.saved != nil && t.saved.File.valid() && t.saved.Parent.valid() &&
 		t.saved.Size == t.Done && t.Done == t.Total
 }
 

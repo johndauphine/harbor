@@ -23,7 +23,7 @@ type transferRecord struct {
 	Transfer
 	Attempt        uint64
 	Destination    *downloadTarget
-	SavedIdentity  *saveSnapshot `json:",omitempty"`
+	SavedIdentity  *savedDownload `json:",omitempty"`
 	MultipartID    string
 	MultipartScope string
 	PartialPath    string

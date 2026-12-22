@@ -89,7 +89,7 @@ type Transfer struct {
 	CleanupError       string
 	attempt            uint64
 	destination        *downloadTarget
-	saved              *saveSnapshot
+	saved              *savedDownload
 	ID                 string
 	Direction          string
 	Key                string
@@ -813,7 +813,7 @@ func (a *App) run(id string, attempt uint64) {
 	// Only the worker writes this snapshot until it commits completion.
 	spec.saved = nil
 	if a.desktopHistory && t.Direction == "download" && t.destination != nil && !t.OpenCopy {
-		spec.saved = &saveSnapshot{}
+		spec.saved = &savedDownload{}
 	}
 	a.mu.Unlock()
 	err := a.execute(ctx, spec)

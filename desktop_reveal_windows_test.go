@@ -6,8 +6,50 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unsafe"
 )
+
+func TestExplorerNormalizesCaseWithoutOpening(t *testing.T) {
+	_, task := savedHistoryFixture(t)
+	path := task.SavedPath
+	dir := filepath.Dir(path)
+	for name, variant := range map[string]string{
+		"drive":    strings.ToLower(path[:1]) + path[1:],
+		"parent":   filepath.Join(filepath.Dir(dir), "saved", filepath.Base(path)),
+		"filename": filepath.Join(dir, strings.ToUpper(filepath.Base(path))),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := os.Stat(variant); os.IsNotExist(err) {
+				t.Skip("alternate case is a separate name in this directory")
+			}
+			copy := task
+			copy.SavedPath, copy.destination = variant, &downloadTarget{Path: variant}
+			called := false
+			err := revealSavedFile(copy, func(checked string) error {
+				return withExplorerItem(checked, func(_ unsafe.Pointer) error {
+					called = true
+					return nil
+				})
+			})
+			if err != nil || !called {
+				t.Fatalf("expected one verified Shell item: %v", err)
+			}
+		})
+	}
+}
+
+func TestExplorerHistoryFilesystems(t *testing.T) {
+	for fs, ok := range map[string]bool{"NTFS": true, "ReFS": true, "FAT": false, "exFAT": false, "FAT32": false, "": false} {
+		if supportsHistoryID(fs) != ok {
+			t.Errorf("unexpected filesystem support for %s", fs)
+		}
+	}
+	if unsafe.Sizeof(historyFileID{}) != 24 {
+		t.Fatal("incorrect FILE_ID_INFO layout")
+	}
+}
 
 func TestExplorerChecksDestination(t *testing.T) {
 	_, task := savedHistoryFixture(t)
@@ -42,6 +84,16 @@ func TestExplorerChecksDestination(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, alter := range []func(*savedDownload){
+		func(s *savedDownload) { s.File.High ^= 1 },
+		func(s *savedDownload) { s.Parent.High ^= 1 },
+		func(s *savedDownload) { s.File.Volume ^= 1 },
+	} {
+		other, proof := task, *task.saved
+		alter(&proof)
+		other.saved = &proof
+		reject(other)
 	}
 	original, err := os.Stat(path)
 	require(err)
