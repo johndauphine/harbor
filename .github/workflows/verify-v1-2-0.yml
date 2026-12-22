@@ -1,0 +1,169 @@
+name: Verify Harbor v1.2.0 downloads
+
+on:
+  push:
+    branches: [codex/verify-v1.2.0]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    if: github.repository == 'johndauphine/harbor' && github.event.repository.visibility == 'public'
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: darwin/arm64
+            suffix: darwin-arm64.tar.gz
+          - os: windows-latest
+            target: windows/amd64
+            suffix: windows-amd64.zip
+          - os: ubuntu-latest
+            target: linux/amd64
+            suffix: linux-amd64.tar.gz
+    runs-on: ${{ matrix.os }}
+    env:
+      GOTOOLCHAIN: go1.26.12
+      CGO_ENABLED: '0'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
+      CANDIDATE: f7663e333a82e6766d603cbd271b77066818c0cc
+      TARGET: ${{ matrix.target }}
+      SUFFIX: ${{ matrix.suffix }}
+    defaults:
+      run:
+        working-directory: harbor
+    steps:
+      - name: Check out the exact release source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.CANDIDATE }}
+          path: harbor
+          persist-credentials: false
+      - name: Get the desktop packaging helper outside the release tree
+        if: runner.os == 'Windows'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: verification
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: harbor/go.mod
+          cache: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+      - name: Package and start the final browser archive on native hardware
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = "$TARGET"
+          test "$(go env GOVERSION)" = "go1.26.12"
+          go version
+          python scripts/package_release.py --version v1.2.0 --target "$TARGET" --output ../output
+          python scripts/check_archive.py "../output/harbor-v1.2.0-$SUFFIX"
+          test -z "$(git status --porcelain)"
+      - name: Verify packaged native x64 desktop resources
+        shell: pwsh
+        if: runner.os == 'Windows'
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          python ../verification/scripts/verify-desktop-120.py ../output
+          $exe = Resolve-Path -LiteralPath '../desktop/harbor-desktop.exe'
+          $props = (Get-Item -LiteralPath $exe).VersionInfo
+          if ($props.FileVersion -ne '1.2.0' -or $props.ProductVersion -ne '1.2.0' -or $props.Comments -ne 'Harbor for Windows') {throw 'Wrong Windows version resources'}
+          go test -mod=readonly -tags desktop,production -c -o ../check.exe .
+          $env:HARBOR_ACCEPTANCE_EXE = $exe.Path
+          $test = ../check.exe '-test.run=^TestPackagedWindowsRoundTrip$/^browser-server
+      - name: Retain only the native archives for checksum review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: harbor-120-${{ runner.os }}
+          path: output/harbor-v1.2.0-*
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Run the browser and UI regression suite against disposable fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Windows) HARBOR_TEST_CHROMIUM="$(python -c 'import os,pathlib; print(pathlib.Path(os.environ["PROGRAMFILES"])/"Google/Chrome/Application/chrome.exe")')" ;;
+            macOS) HARBOR_TEST_CHROMIUM="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ;;
+            Linux) HARBOR_TEST_CHROMIUM="$(command -v google-chrome)" ;;
+          esac
+          export HARBOR_TEST_CHROMIUM
+          python -c 'import os,platform;print(platform.platform());assert os.path.isfile(os.environ["HARBOR_TEST_CHROMIUM"])'
+          if [[ "$RUNNER_OS" != "Windows" ]]; then "$HARBOR_TEST_CHROMIUM" --version; else pwsh -NoProfile -Command '(Get-Item -LiteralPath $env:HARBOR_TEST_CHROMIUM).VersionInfo.ProductVersion'; fi
+          node --test --test-reporter=tap tests/*.test.cjs
+      - name: Exercise the final native Windows x64 desktop ZIP with real pickers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          $mod = go mod download -json github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648 | ConvertFrom-Json
+          if ($mod.Sum -cne 'h1:6TdolSCLSs2nwm8i0PpWDqf9iX2Ty9WQK8wmr7dCnUM=') {throw 'Wrong MinIO source checksum'}
+          go build -C $mod.Dir -mod=readonly -buildvcs=false -o "$env:GITHUB_WORKSPACE/minio.exe" .
+          $env:HARBOR_ACCEPTANCE_EXE=(Resolve-Path '../desktop/harbor-desktop.exe').Path
+          $env:HARBOR_MINIO_BINARY=(Resolve-Path '../minio.exe').Path
+          $env:HARBOR_ACCEPTANCE_DRIVER='pickers'
+          $env:AWS_EC2_METADATA_DISABLED='true'
+          $env:AWS_CONFIG_FILE="$env:GITHUB_WORKSPACE/no-config"
+          $env:AWS_SHARED_CREDENTIALS_FILE="$env:GITHUB_WORKSPACE/no-credentials"
+          $env:TMP=$env:TEMP=$env:GITHUB_WORKSPACE
+          $result = ../check.exe '-test.run=^TestPackagedWindowsRoundTrip$' -test.v '-test.timeout=20m'
+          $result | Where-Object {$_ -match '^(Verified|Reviewed|Confirmed exact|--- PASS|PASS)|PICKERS_ONLY_VERIFIED'}
+          if (!($result -match 'PICKERS_ONLY_VERIFIED windows/amd64 files=4 markers=3 unique_completed_tasks=8 all_SHA256_match=true')) {throw 'Incomplete picker checks'}
+ -test.v
+          if (!($test -match 'PASS: TestPackagedWindowsRoundTrip/browser-server')) {throw 'Browser-server check did not pass'}
+          Write-Host 'Native x64 desktop browser-server probes passed'
+      - name: Retain only the native archives for checksum review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: harbor-120-${{ runner.os }}
+          path: output/harbor-v1.2.0-*
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Run the browser and UI regression suite against disposable fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Windows) HARBOR_TEST_CHROMIUM="$(python -c 'import os,pathlib; print(pathlib.Path(os.environ["PROGRAMFILES"])/"Google/Chrome/Application/chrome.exe")')" ;;
+            macOS) HARBOR_TEST_CHROMIUM="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ;;
+            Linux) HARBOR_TEST_CHROMIUM="$(command -v google-chrome)" ;;
+          esac
+          export HARBOR_TEST_CHROMIUM
+          python -c 'import os,platform;print(platform.platform());assert os.path.isfile(os.environ["HARBOR_TEST_CHROMIUM"])'
+          if [[ "$RUNNER_OS" != "Windows" ]]; then "$HARBOR_TEST_CHROMIUM" --version; else pwsh -NoProfile -Command '(Get-Item -LiteralPath $env:HARBOR_TEST_CHROMIUM).VersionInfo.ProductVersion'; fi
+          node --test --test-reporter=tap tests/*.test.cjs
+      - name: Exercise the final native Windows x64 desktop ZIP with real pickers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          $mod = go mod download -json github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648 | ConvertFrom-Json
+          if ($mod.Sum -cne 'h1:6TdolSCLSs2nwm8i0PpWDqf9iX2Ty9WQK8wmr7dCnUM=') {throw 'Wrong MinIO source checksum'}
+          go build -C $mod.Dir -mod=readonly -buildvcs=false -o "$env:GITHUB_WORKSPACE/minio.exe" .
+          $env:HARBOR_ACCEPTANCE_EXE=(Resolve-Path '../desktop/harbor-desktop.exe').Path
+          $env:HARBOR_MINIO_BINARY=(Resolve-Path '../minio.exe').Path
+          $env:HARBOR_ACCEPTANCE_DRIVER='pickers'
+          $env:AWS_EC2_METADATA_DISABLED='true'
+          $env:AWS_CONFIG_FILE="$env:GITHUB_WORKSPACE/no-config"
+          $env:AWS_SHARED_CREDENTIALS_FILE="$env:GITHUB_WORKSPACE/no-credentials"
+          $env:TMP=$env:TEMP=$env:GITHUB_WORKSPACE
+          $result = ../check.exe '-test.run=^TestPackagedWindowsRoundTrip$' -test.v '-test.timeout=20m'
+          $result | Where-Object {$_ -match '^(Verified|Reviewed|Confirmed exact|--- PASS|PASS)|PICKERS_ONLY_VERIFIED'}
+          if (!($result -match 'PICKERS_ONLY_VERIFIED windows/amd64 files=4 markers=3 unique_completed_tasks=8 all_SHA256_match=true')) {throw 'Incomplete picker checks'}
