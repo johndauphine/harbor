@@ -180,9 +180,17 @@ func TestDesktopWindowSmoke(t *testing.T) {
 	fixtureJSON, _ := json.Marshal(map[string]any{"ProfileID": profile.ID, "ConnectionIdentity": profile.Identity, "Path": dir, "Large": large})
 	// Exercise the fallback for files and the native result path for folders.
 	// Neither route should display an unattended OS dialog in this smoke test.
+	folderAttempt := 0
 	opts := desktopOptionsWithPicker(app, func(_ context.Context, directory bool) ([]string, error) {
 		if !directory {
 			return nil, fmt.Errorf("simulate unavailable Windows picker")
+		}
+		folderAttempt++
+		switch folderAttempt {
+		case 1:
+			return []string{filepath.Join(dir, "missing")}, nil
+		case 2:
+			return nil, nil // Cancel
 		}
 		return []string{folder}, nil
 	})
@@ -310,6 +318,13 @@ func TestDesktopWindowSmoke(t *testing.T) {
   get('local-items').children[3].children[0].click();
   get('local-add').click();
   await until(()=>get('upload-rows').children.length===2,'Files did not appear for review');
+  get('upload-add-folder').click();
+  await until(()=>document.activeElement===get('upload-error'),'Picker error did not receive focus');
+  const errorBounds=get('upload-error').getBoundingClientRect();
+  if(document.elementFromPoint(errorBounds.left+4,errorBounds.top+4)!==get('upload-error'))throw Error('Picker error is hidden');
+  get('upload-add-folder').click();
+  await until(()=>!uploadCollecting,'Cancelled picker remained busy');
+  if(document.activeElement!==get('upload-add-folder')||get('upload-error').textContent||get('upload-rows').children.length!==2)throw Error('Picker cancellation lost focus or changed the draft');
   get('upload-cancel').click();
   if((await api('transfers')).length!==0)throw Error('Cancel queued uploads');
   get('upload').click();

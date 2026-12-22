@@ -319,7 +319,11 @@ test('Windows selection adds multiple files and a folder to one unsubmitted revi
  assert.equal(get('upload-rows').children.length,4);
  assert.ok(!get('local-dialog').open);assert.equal(fixture.uploads.length,0);assert.equal(fixture.markers,undefined);
  fixture.onNativePicker=async()=>({entries:[]});
+ let focus='';
+ get('upload-add-folder').focus=()=>{focus='picker'};
+ get('upload-error').focus=()=>{focus='error'};
  await get('upload-add-folder').onclick();
+ assert.equal(focus,'picker');
  assert.equal(get('upload-rows').children.length,4);assert.ok(!get('local-dialog').open);
  await get('upload-form').onsubmit({preventDefault(){}});
  assert.deepEqual(fixture.uploads.map(u=>u.Ticket),['a','b','nested']);
@@ -328,7 +332,11 @@ test('Windows selection adds multiple files and a folder to one unsubmitted revi
 test('native errors do not open another picker and a late selection is released exactly once',async()=>{
  const {document,fixture}=await modelFixture(true),get=id=>document.getElementById(id);
  get('upload').click();fixture.onNativePicker=async()=>{throw Error('changed during selection')};
+ const feedback=[];
+ get('upload-error').focus=()=>feedback.push('focused');
+ get('upload-error').scrollIntoView=()=>feedback.push('visible');
  await get('upload-add-files').onclick();
+ assert.deepEqual(feedback,['focused','visible']);
  assert.match(get('upload-error').textContent,/changed during selection/);assert.ok(!get('local-dialog').open);
  let release;fixture.onNativePicker=()=>new Promise(resolve=>release=resolve);
  const pending=get('upload-add-files').onclick();await settle();

@@ -347,9 +347,12 @@ async function pickUploadFiles(folder){
  if(desktopShell){
   const generation=uploadGeneration,target=uploadTarget;
   const current=()=>generation===uploadGeneration&&target===uploadTarget&&$('upload-dialog').open;
-  const finish=()=>{
+  const finish=error=>{
    uploadCollecting=false;renderUpload();
-   $(folder?'upload-add-folder':'upload-add-files').focus?.({preventScroll:true});
+   if(error){
+    $('upload-error').textContent='Could not add selection. '+error.message;
+    revealUploadReview();
+   }else $(folder?'upload-add-folder':'upload-add-files').focus?.();
   };
   try{
    const {entries=[],unavailable}=await api('desktop-upload-pick',{...target,Folder:folder});
@@ -363,7 +366,7 @@ async function pickUploadFiles(folder){
     return;
    }
   }catch(error){
-   if(current()){finish();$('upload-error').textContent='Could not add selection. '+error.message}
+   if(current())finish(error);
    return;
   }
  }
@@ -449,7 +452,7 @@ uploadDrop.ondrop=async e=>{
 };
 function revealUploadReview(){
  // Returning from the chooser must not put a second Enter on Upload.
- const review=$('upload-review');
+ const review=$('upload-error').textContent?$('upload-error'):$('upload-review');
  review.focus?.({preventScroll:true});
  review.scrollIntoView?.({block:'start'});
 }

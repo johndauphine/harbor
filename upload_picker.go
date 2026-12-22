@@ -284,7 +284,11 @@ func (c *uploadChooser) choose(ctx context.Context, scope uploadScope, location 
 // Validate the whole selection before issuing the first reference.
 func (c *uploadChooser) grant(ctx context.Context, scope uploadScope, files []uploadEntry) ([]uploadEntry, error) {
 	for _, entry := range files {
-		if len(scope.Prefix+entry.Path) > 1024 {
+		keyBytes := len(scope.Prefix) + len(entry.Path)
+		if entry.Folder {
+			keyBytes++ // Empty folders become S3 marker keys ending in "/".
+		}
+		if keyBytes > 1024 {
 			return nil, errors.New("The resulting object key is too long")
 		}
 	}

@@ -169,6 +169,23 @@ func TestSharedUploadReview(t *testing.T) {
 	}
 }
 
+func TestUploadGrantKeyLimitIncludesMarkerSlash(t *testing.T) {
+	var chooser uploadChooser
+	scope := uploadScope{Prefix: strings.Repeat("p", 1022) + "/"}
+	// The first file fits exactly, but the second entry needs a trailing slash.
+	entries := []uploadEntry{{Path: "f"}, {Path: "x", Folder: true}}
+	if _, err := chooser.grant(context.Background(), scope, entries); err == nil || len(chooser.grants) != 0 || entries[0].Ticket != "" {
+		t.Fatal("a 1,025-byte marker must reject the entire selection before issuing references")
+	}
+	if _, err := chooser.grant(context.Background(), scope, entries[:1]); err != nil || entries[0].Ticket == "" {
+		t.Fatalf("1,024-byte file key rejected: %v", err)
+	}
+	scope.Prefix = strings.Repeat("p", 1021) + "/"
+	if _, err := chooser.grant(context.Background(), scope, entries[1:]); err != nil || entries[1].Ticket != "" {
+		t.Fatalf("1,024-byte marker rejected or granted a file reference: %v", err)
+	}
+}
+
 func TestLocalChooserContainment(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		for _, name := range []string{"NUL", "CON", "PRN.txt", "a:b", "trailing.", "trailing ", "D:stream", "COM1", "lpt².data", "aux .csv", "bad*file"} {
