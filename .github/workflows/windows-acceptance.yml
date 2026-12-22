@@ -1,8 +1,7 @@
 name: Windows desktop acceptance
 
 on:
-  push:
-    branches: [codex/windows-acceptance]
+  pull_request:
     paths:
       - .github/workflows/windows-acceptance.yml
       - scripts/windows-*.ps1
@@ -14,6 +13,7 @@ permissions:
 
 jobs:
   desktop:
+    if: github.event.repository.visibility == 'public' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: windows-11-arm
     timeout-minutes: 40
     steps:
@@ -41,6 +41,7 @@ jobs:
           if (!$interactive -or $shell -eq 0) { throw 'Interactive Windows and Explorer are required' }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:

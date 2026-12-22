@@ -1,15 +1,45 @@
-# Initial Windows desktop validation — 2026-10-16
+# Windows desktop validation
 
-The Windows desktop edition is stable for ARM64 and x64 as of
-[Harbor v1.1.0](https://github.com/johndauphine/harbor/releases/tag/v1.1.0).
-See the [Windows desktop guide](../README.md#windows-desktop-edition) for
-downloads and [release guide](../RELEASE.md#candidate-platform-scope) for
-current validation limits.
+## Packaged workspace checks
 
-The results and limitations below describe the initial checks on
-`codex/windows-wails` on October 16, 2026, before the desktop edition shipped.
-The [October 17 investigation](windows-folder-upload-fix.md) records follow-up
-tests of native pickers, large files, AWS transfers, x64 startup, and signing timing.
+Use the [workspace guide](basic-transfer-workspace.md) for user-facing steps. These checks exercise post-v1.1.0 development ZIPs from the Windows epic. The [published v1.1.0 ZIPs](https://github.com/johndauphine/harbor/releases/tag/v1.1.0) predate these controls. Repeat validation on the final bytes for a future release, especially after signing or repackaging.
+
+| Environment | Evidence and scope |
+| --- | --- |
+| Native x64, Windows 11 | Local unmodified Wails desktop executable extracted from a development ZIP. The real picker, Explorer drag, whole-bucket download, Unicode selection and browser-server checks passed with disposable MinIO. Seven SHA-256 matches, six folder markers and 14 unique completed tasks. |
+| Native ARM64, Windows 11 | The [first hosted run](https://github.com/johndauphine/harbor/actions/runs/51153033087) completed the picker batch and timed out locating the Explorer fixture. The runner's temporary path used an 8.3 alias. The test now supplies a long path to both processes. |
+| x64 emulated on ARM64 | The [earlier Shell-view harness](https://github.com/johndauphine/harbor/pull/25) verified mixed drops and hashes. No emulated packaged pass is inferred. |
+| Cross-compilation | A Wails build for the other architecture proves compilation only. |
+
+### Reproduce on ARM64 or x64
+
+Use a clean checkout of the commit under test. Requirements are native Windows 11, Git, native Go 1.26.12, PowerShell 7.3 or later, Windows PowerShell 5.1, Edge WebView2, Explorer, module download access and room for builds and test data (allow 15 GiB of free local NTFS space). Use an unlocked, dedicated English-language desktop for automation. The driver positions its two windows and moves the actual pointer. Leave the desktop idle. Use manual mode if the layout, language or local policy prevents automation.
+
+From the repository root run
+
+```powershell
+pwsh -NoProfile -File .\scripts\windows-acceptance.ps1 -Automate
+```
+
+The [script](../scripts/windows-acceptance.ps1) builds the committed revision in a temporary folder using Wails v2.15.0 and the [desktop packaging layout](../RELEASE.md#windows-desktop-packages). It retains development version properties, checks the extracted executable's version and runs that executable in both modes. The test builds a pinned MinIO from source on first use. For repeated runs, supply `-MinioBinary` with the absolute path to a trusted local build. No cloud account, existing Harbor store or manually configured bucket is required.
+
+The fixture creates a loopback S3 endpoint behind a temporary TLS proxy, a random bucket, new databases, a temporary WebView2 profile and a synthetic Windows credential. Normal test cleanup removes the credential and temporary data. A forced termination can interrupt cleanup. The build directory, ZIP and report remain under the printed test output directory. Return **only** `result.txt` and the failing step or any observed stalls. Keep session URLs, paths, stores, screenshots and raw logs private. Missing verification or a nonzero exit counts as incomplete.
+
+#### Manual steps
+
+Omit `-Automate`. In the printed source directory, both trees include a 96 MiB file and a nested [731 MiB case](windows-folder-upload-fix.md), plus a Unicode name and an empty directory.
+
+1. Open **Harbor ZIP fixture** and its test bucket. Choose **Files → Upload files**, select both loose files in `Picked`, then **Add folder** and select the inner `Picked` folder. Check five review entries, the destination and overwrite warning. Choose **Upload** once and wait for Tasks to settle.
+2. In Explorer, select the loose file and the folder inside the outer `Dropped` directory together. Drag them to Harbor's file list. Check four review entries. Submit once. Confirm the window remains responsive through both large transfers and no tasks fail.
+3. Download the entire bucket to the empty `Save` directory using **Select Folder** and **Save here**. Wait for completion. In **View → Transfer history**, use **Show in Explorer** for `Picked/Nested/Résumé, 東京 (1) & #2.txt`. Check the single selected item and confirm no application opens. Close the test window normally.
+4. Check for `ZIP_VERIFIED`. The Go test compares the exact MinIO keys and sizes, all directory markers and local folders, the seven downloaded file hashes and one completed upload and download per file in the journal. In manual mode also report picker, drag, responsiveness and selection observations. The data checks alone cannot establish how the files were chosen.
+
+### Coverage outside the packaged run
+
+- Run `go test ./...`, `go test -tags desktop,production ./...` and both matching `go vet` commands. Set `HARBOR_TEST_CHROMIUM` to Chrome or Edge and run `node --test tests/*.test.cjs`. The Chromium fixture uses synthetic storage and a browser File drop. It exercises the web dialogs, uploads, downloads, Tasks and Open. The desktop executable's `--no-browser` probe separately checks loopback authentication, origin rejection and absence of private desktop commands.
+- Native picker results, unavailable controls and browser-only commands have separate tests. The interactive WebView2 smoke described below substitutes picker results for its fallback, invalid, cancelled and successful cases. It cannot prove native OS picker behavior. The [Save As run](https://github.com/johndauphine/harbor/pull/23) covers real renaming and cancellation. Automated tests cover Skip, Replace, Stop batch, mixed selections, paginated folders and whole-bucket listing. [Browse and shared confirmations](https://github.com/johndauphine/harbor/pull/24) include manual CA entry and safe cancellation.
+- [Show in Explorer](https://github.com/johndauphine/harbor/pull/29) has separate identity checks for missing, moved and replaced files, changed parents, and unsafe names after short-path expansion. The x64 tests exercised 8.3 names. Symlink tests explicitly skip when Windows denies link creation. Open uses its own protected temporary copy and launcher tests.
+- `TestStoppedDownloadKeepsVerifiedRangesAcrossRestart` stops all work, reopens the same journal, starts all stopped tasks and checks that the verified range is reused. `TestCancelAllCleansOnlyReviewedStoppedWork` checks cleanup, review scope, completed files, neighboring data and task state. With `HARBOR_MINIO_BINARY` set to the local test server executable, run `go test -tags desktop,production -count=1 -timeout 12m -run '^TestMinIO(Resilience|CheckpointProcessRecovery|UploadCheckpointFailures|AdaptiveRecovery|LegacyUploadPartsResumeAfterTuning)' .`. These x64 tests cover interrupted and graceful worker exits, restart, cancellation and retry. Windows uses a private test-worker stdin signal for graceful shutdown because Go cannot send a console interrupt with `Process.Signal` there.
 
 ## Taskbar checks in development builds
 
@@ -51,11 +81,13 @@ four sources, including the Unicode filename. An emulated x64 build also
 uploaded the mixed selection under a new prefix with matching hashes and
 markers. Repeating the drop showed five duplicate warnings and preserved the
 original entries. New Folder rejected a file dropped on its input. Both
-architectures rejected page-created files in the smoke test. Standalone Explorer
-to packaged application drags and physical x64 hardware require separate
-validation. The test-only Shell view is absent from Harbor builds.
+architectures rejected page-created files in the smoke test. The test-only Shell view is absent from Harbor builds. The packaged checks above use a separate Explorer window.
 
-## Design and setup
+## Historical report from October 16, 2026
+
+The following results and limitations apply to the initial `codex/windows-wails` branch. See the [October 17 investigation](windows-folder-upload-fix.md) for subsequent large-file and startup checks and the [release guide](../RELEASE.md#candidate-platform-scope) for published package coverage.
+
+### Design and setup
 
 - Pinned Wails v2.15.0. The [official installation documentation](https://v2.wails.io/docs/gettingstarted/installation/)
   identifies v2 as stable and v3 as beta, and supports Windows ARM64/x64.
@@ -73,7 +105,7 @@ validation. The test-only Shell view is absent from Harbor builds.
 - Store locking, credentials and transfer journals use the existing paths.
   Window close rejects new work, cancels operations and waits for shutdown.
 
-## Passed checks
+### Passed checks
 
 - `go test ./...` on Windows x64 and native Windows ARM64.
 - `go test -tags desktop,production ./...` on native Windows ARM64.
@@ -92,7 +124,7 @@ validation. The test-only Shell view is absent from Harbor builds.
 - Desktop dependency notices regenerated; `generate_notices.py --check` passes.
 - `git diff --check` passes.
 
-## Incomplete checks and limitations
+### Incomplete checks and limitations
 
 - Python packaging tests: three passed; the version-formatting test's second
   temporary executable was blocked by Windows Application Control (WinError
@@ -110,7 +142,7 @@ validation. The test-only Shell view is absent from Harbor builds.
 - No independent merge reviews were requested or performed; the repository's
   two-agent review gate must be satisfied before any future merge.
 
-## Additional x64 emulation check — 2026-10-16
+### Additional x64 emulation check — 2026-10-16
 
 - Rebuilt `harbor-desktop-amd64.exe` with Go 1.26.9 windows/amd64 and Wails
   v2.15.0. Confirmed the executable's PE machine is `0x8664` (AMD64) while the

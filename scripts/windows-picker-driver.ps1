@@ -15,7 +15,9 @@ if ($app.Path -ine $env:HARBOR_ACCEPTANCE_EXE -or !(Test-Path -LiteralPath "$Fol
 function Wait-Harbor([string]$step, [scriptblock]$condition, [int]$seconds=30) {
     $deadline = [DateTime]::UtcNow.AddSeconds($seconds)
     do {
+        $app.Refresh()
         if ($app.HasExited) { throw "Harbor exited during $step" }
+        if (!$app.Responding) { throw "Harbor stopped responding during $step" }
         try {
             $value = & $condition
             if ($value) { return $value }
@@ -212,6 +214,13 @@ Confirm-Review 'Picked' 5
 
 $shell = New-Object -ComObject Shell.Application
 $source = Join-Path $Folder 'Dropped'
+function Close-FixtureView($current, [string]$path) {
+    $handle = $current.HWND
+    $views = @($shell.Windows() | Where-Object { $_.HWND -eq $handle })
+    if ($prior -notcontains $handle -and $views.Count -eq 1 -and $current.Document.Folder.Self.Path -ieq $path) {
+        $current.Quit()
+    }
+}
 $prior = @($shell.Windows() | ForEach-Object { $_.HWND })
 Write-Host 'Opening synthetic Dropped folder in Explorer'
 $shell.Explore($source)
@@ -226,7 +235,7 @@ try {
     Invoke-FixtureDrag $view
     Confirm-Review 'Dropped' 4
 } finally {
-    if ($view.Document.Folder.Self.Path -ieq $source) { $view.Quit() }
+    Close-FixtureView $view $source
 }
 Open-HarborCommand 'Buckets' 'download-bucket'
 Set-TestDialog "$Folder\Save"
@@ -247,6 +256,6 @@ $selected = Wait-Harbor 'Explorer selection' {
             $candidate.Document.SelectedItems().Item(0).Path -ieq $expected.FullName) { return $candidate }
     }
 }
-if ($prior -notcontains $selected.HWND -and $selected.Document.Folder.Self.Path -ieq $expected.DirectoryName) { $selected.Quit() }
+Close-FixtureView $selected $expected.DirectoryName
 Write-Host 'Confirmed exact Unicode selection in Explorer'
 if (!$app.CloseMainWindow()) { throw 'Could not close test window' }
