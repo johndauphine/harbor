@@ -425,13 +425,14 @@ func TestDesktopWindowSmoke(t *testing.T) {
   await until(()=>get('quick-accounts').children.length===2,'Missing quick connections');
   get('quick-accounts').lastElementChild.click();
   await until(()=>get('buckets').children.length,'Quick connection did not load');
-  if(document.activeElement!==switcher||!name.textContent.startsWith('2 of 2')||
+  if(document.activeElement!==switcher||!name.textContent.startsWith('#'+profiles[1].ID.slice(0,6))||
      !info.textContent.includes(profiles[1].Endpoint)||!info.textContent.includes(profiles[1].Region))throw Error('Wrong initial account or focus');
   for(const theme of ['dark','light']){
    get('appearance').value=theme;get('appearance').dispatchEvent(new Event('change'));
    switcher.click();
    const buttons=accounts.querySelectorAll('.connection-select');
    if(document.documentElement.dataset.theme!==theme||!accounts.open||buttons[1].getAttribute('aria-pressed')!=='true'||
+      getComputedStyle(buttons[1].querySelector('small')).color===getComputedStyle(buttons[0].querySelector('small')).color||
       buttons[0].title===buttons[1].title||!buttons[1].innerText.includes(profiles[1].Name)||
       !switcher.title.includes(profiles[1].Name)||!buttons[1].innerText.includes(info.textContent)||
       get('menubar').scrollWidth>get('menubar').clientWidth||buttons[1].scrollWidth>buttons[1].clientWidth)
@@ -442,7 +443,7 @@ func TestDesktopWindowSmoke(t *testing.T) {
   }
   switcher.click();
   get('profiles').querySelector('.connection-select').click();
-  if(profile!==fixture.ProfileID||accounts.open||document.activeElement!==switcher||!name.textContent.startsWith('1 of 2'))
+  if(profile!==fixture.ProfileID||accounts.open||document.activeElement!==switcher||!name.textContent.startsWith('#'+profiles[0].ID.slice(0,6)))
    throw Error('Wrong duplicate selected');
   await until(()=>get('buckets').children.length,'Switched connection did not load');
   bucket='bucket';prefix='';

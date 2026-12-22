@@ -90,7 +90,7 @@ function fixtureAPI() {
   const route = url.slice(url.lastIndexOf('/') + 1), request = JSON.parse(options.body);
   if (held?.route === route && held.path === request.Path) await held.promise;
   let value;
-  if (route === 'profiles') value = [{ID: 'fixture-profile', Name: 'Fixture', Identity: 'fixture-profile-identity'}];
+  if (route === 'profiles') value = fixture.profiles || [{ID: 'fixture-profile', Name: 'Fixture', Identity: 'fixture-profile-identity'}];
   else if (route === 'buckets') value = fixture.onBuckets ? await fixture.onBuckets() : fixture.buckets || ['fixture-bucket'];
   else if (route === 'browse') value = {Objects: fixture.objects || [{Key: request.Prefix+'report.txt', Size: 4, ETag: 'fixture-etag', Folder: false}], Next: '', ConnectionIdentity: 'fixture-listing-identity'};
   else if (route === 'open') {
@@ -255,6 +255,36 @@ async function modelFixture(native=false) {
  recordSubmissions(document, fixture); await selectFixture(document);
  return {document, fixture, context};
 }
+
+test('desktop duplicate labels survive reordered profiles and identify the account before deletion',async()=>{
+ const {document,fixture,context}=await modelFixture(true);
+ const get=id=>document.getElementById(id);
+ const id='abcdef'+'1'.repeat(26),other='abcdef'+'0'.repeat(26);
+ const account={ID:id,Name:'Main  storage ',Endpoint:'https://fixture.example',Region:'us-west-1'};
+ fixture.profiles=[account,{...account,ID:other,Name:'Main storage'},{...account,ID:'older',Name:'#abcdef · Main storage'}];
+ const labels=async()=>{
+  await vm.runInContext('profiles()',context);
+  return Object.fromEntries(get('profiles').children.map(row=>{
+   const [button,menu]=row.children;
+   assert.equal(menu.children[0].attributes['aria-label'],'Actions for '+button.title);
+   return [button.dataset.profile,button.title];
+  }));
+ };
+ const initial=await labels();
+ assert.equal(new Set(Object.values(initial)).size,3,'handle both ID prefix and literal name collisions');
+ fixture.profiles.reverse();
+ assert.deepEqual(await labels(),initial,'reload in a different order');
+ const row=get('profiles').children.find(row=>row.children[0].dataset.profile===id);
+ row.children[0].click();await settle();
+ const name=get('workspace-name').textContent;
+ assert.equal(name+' · '+get('workspace-description').textContent,initial[id]);
+ assert.equal(account.Name,'Main  storage ','stored profile is untouched');
+ row.children[1].children[1].children[1].click();await settle();
+ assert.equal(get('question-title').textContent,'Delete connection “'+name+'”?');
+ assert.ok(get('question-text').textContent.includes(account.Endpoint+' · '+account.Region));
+ get('question-no').click();await settle();
+ assert.equal(get('question-dialog').open,false);
+});
 
 test('only the Windows desktop shell uses native dialogs and shared fallback stays available',()=>{
  assert.doesNotMatch(markup,/<input\b[^>]*type\s*=\s*["']?file\b/i);
