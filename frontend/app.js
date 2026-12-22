@@ -1,4 +1,5 @@
 var workspaceUI, bucketRequest = 0;
+const desktopShell=typeof window!=='undefined'&&!!window.runtime;
 let activeKey = null, rangeAnchor = null;
 let selectionRevision=0,folderScan=null;
 const uploadSelections=new Map();
@@ -22,10 +23,52 @@ function clearBucket(){
  $('path').value='';$('object-search').value='';
  closePathSuggestions();renderBreadcrumbs();clearListing();
 }
+// The list is appended to on save but ordered by ID on restart. Distinguish
+// duplicate display names using public profile IDs, never credential references.
+const connectionLabels=new Map();
+function indexConnectionNames(list){
+ connectionLabels.clear();
+ if(!desktopShell)return;
+ const groups=new Map();
+ for(const p of list){
+  const name=p.Name.normalize().trim().replace(/\s+/g,' ');
+  if(!groups.has(name))groups.set(name,[]);
+  groups.get(name).push(p.ID);
+ }
+ // A real name can itself look like an automatically generated label.
+ const used=new Set(groups.keys());
+ for(const [name,ids] of groups){
+  if(ids.length===1)continue;
+  ids.sort();
+  for(const [i,id] of ids.entries()){
+   // For older, non-random IDs use a deterministic number instead of
+   // exposing arbitrary legacy metadata. Extend tags on prefix collisions.
+   const tag=/^[0-9a-f]{32}$/.test(id)?id.slice(0,6):String(i+1);
+   let label='#'+tag+' · '+name;
+   for(let suffix=2;used.has(label);suffix++)label='#'+tag+'-'+suffix+' · '+name;
+   used.add(label);
+   connectionLabels.set(id,label);
+  }
+ }
+}
+function connectionName(owner){return connectionLabels.get(owner?.ID)||owner?.Name}
+function connectionDescription(owner){
+ return (owner.Endpoint||'Amazon S3')+' · '+(owner.Region||'Default region');
+}
+function labelConnection(control,owner){
+ control.title=connectionName(owner);
+ if(!desktopShell){control.textContent=control.title;return}
+ const label=document.createElement('span'),detail=document.createElement('small');
+ label.textContent=control.title;
+ detail.textContent=connectionDescription(owner);
+ label.append(detail);control.replaceChildren(label);
+ control.title+=' · '+detail.textContent;
+}
 function updateWorkspace(){
  const owner=connectionProfiles?.find(p=>p.ID===profile),name=$('workspace-name'),description=$('workspace-description');
- if(name)name.textContent=owner?.Name||'Storage workspace';
- if(description)description.textContent=owner?(owner.Endpoint||'Amazon S3')+' · '+(owner.Region||'Default region'):'Choose a connection to browse your buckets';
+ if(name)name.textContent=owner?connectionName(owner):desktopShell?'':'Storage workspace';
+ if(description)description.textContent=owner?connectionDescription(owner):'Choose a connection to browse your buckets';
+ if(desktopShell&&description)description.title=description.textContent;
  for(const id of ['upload','new-folder','refresh','go','path','object-search','find-objects','clear-search','up'])$(id).disabled=!bucket||(id==='up'&&!prefix);
  $('test').disabled=!profile;$('new-bucket').disabled=!profile;
  workspaceUI?.update();
@@ -60,13 +103,13 @@ async function selectConnection(p,isCurrent=()=>true){
 }
 var profilesRequest=0;
 async function profiles(isCurrent=()=>true){
- const request=++profilesRequest,list=await api('profiles');if(request!==profilesRequest||!isCurrent())return false;connectionProfiles=list;updateWorkspace();
+ const request=++profilesRequest,list=await api('profiles');if(request!==profilesRequest||!isCurrent())return false;connectionProfiles=list;indexConnectionNames(list);updateWorkspace();
  workspaceUI?.accountsChanged();
  if(!profile){clearListing();message(list.length?'Choose a connection to browse your storage.':'Add your first connection to start browsing S3 storage.');}
  $('profiles').replaceChildren(...list.map(p=>{
  const row=document.createElement('div');row.className='connection-row';
- const select=document.createElement('button');select.textContent=p.Name;select.title=p.Name;select.setAttribute('aria-pressed',String(profile===p.ID));select.dataset.profile=p.ID;select.className='connection-select';select.onclick=action(()=>selectConnection(p));if(profile===p.ID)select.classList.add('active');
- const menu=document.createElement('details');menu.className='connection-menu';const toggle=document.createElement('summary');toggle.textContent='⋯';toggle.setAttribute('aria-label','Actions for '+p.Name);toggle.title='Actions for '+p.Name;
+ const select=document.createElement('button');labelConnection(select,p);select.setAttribute('aria-pressed',String(profile===p.ID));select.dataset.profile=p.ID;select.className='connection-select';select.onclick=action(()=>selectConnection(p));if(profile===p.ID)select.classList.add('active');
+ const menu=document.createElement('details');menu.className='connection-menu';const toggle=document.createElement('summary');toggle.textContent='⋯';toggle.title='Actions for '+select.title;toggle.setAttribute('aria-label',toggle.title);
  const choices=document.createElement('div');choices.className='connection-choices';
  choices.append(button('Edit',()=>{menu.open=false;editConnection(p)}));choices.append(button('Delete',async()=>{menu.open=false;await deleteConnection(p)}));menu.append(toggle);menu.append(choices);row.append(select);row.append(menu);return row;
  }));
@@ -93,10 +136,11 @@ function askQuestion(title,text,accept,decline='Cancel',onStop=null){
  });
 }
 async function deleteConnection(p){
- if(!await askQuestion('Delete connection “'+p.Name+'”?','This removes its saved settings and credentials from this computer. Buckets and files will not be deleted.','Delete connection'))return;
+ const name=connectionName(p),details=desktopShell?connectionDescription(p)+'\n\n':'';
+ if(!await askQuestion('Delete connection “'+name+'”?',details+'This removes its saved settings and credentials from this computer. Buckets and files will not be deleted.','Delete connection'))return;
  const result=await api('delete-profile',{ProfileID:p.ID});
  if(profile===p.ID){profile='';connectionRequest++;$('buckets').replaceChildren();clearBucket()}
- await profiles();message(result?.Warning||'Deleted connection: '+p.Name);
+ await profiles();message(result?.Warning||'Deleted connection: '+name);
 }
 // Keep each visible listing attached to the location that produced it.
 function currentListing(context=listingContext){return !!context&&context.Connection===connectionRequest&&profile===context.ProfileID&&bucket===context.Bucket&&prefix===context.Prefix&&objectFilter===context.Filter}
@@ -204,7 +248,6 @@ $('add').onclick=()=>editConnection();$('close').onclick=closeConnection;$('conn
 };$('refresh').onclick=action(()=>browse(false,{resetSelection:true}));$('go').onclick=action(openTypedPath);$('up').onclick=action(goUp);$('test').onclick=action(async()=>{if(!profile)throw Error('Choose a connection first');message(await api('test',{ProfileID:profile}))});$('more').onclick=action(()=>browse(true));action(profiles)();
 
 let uploading=false,uploadTarget=null,uploadItems=[],uploadStop=false,uploadCollecting=false,uploadGeneration=0;
-const desktopShell=typeof window!=='undefined'&&!!window.runtime;
 function localChild(directory,name){const sep=directory.includes('\\')?'\\':'/';return directory.replace(/[\\/]$/,'')+sep+name}
 function renderUpload(){
  const busy=uploading||uploadCollecting;
@@ -245,7 +288,7 @@ async function openUpload(picker,dropped=null){
  if(!identity)throw Error('Refresh the connection before uploading');
  uploadTarget=Object.freeze({ProfileID:profile,Bucket:bucket,Prefix:prefix,ConnectionIdentity:identity});
  $('upload-destination').textContent='s3://'+bucket+'/'+prefix;
- $('upload-connection').textContent=connectionProfiles.find(p=>p.ID===profile)?.Name||profile;
+ $('upload-connection').textContent=connectionName(connectionProfiles.find(p=>p.ID===profile))||profile;
  $('upload-error').textContent='';renderUpload();$('upload-dialog').showModal();
  // Start collection in this turn, before a cancel/reopen can replace the draft.
  if(picker||dropped)await pickUploadFiles(picker==='folder',dropped);
@@ -876,7 +919,7 @@ async function transfers(){
    const awaiting=t.Status==='running'&&total>0&&done>=total;
    const labels={running:'In progress',queued:'Queued',stopping:'Stopping…',stopped:'Stopped',cancelling:'Cancelling…',completed:'Completed',failed:'Failed',cancelled:'Cancelled'};
    entry.status.textContent=awaiting?'Awaiting confirmation':labels[t.Status]||t.Status;
-   entry.context.textContent=direction+' · '+(owner?owner.Name+' · ':'')+t.Bucket+'/'+t.Key;
+   entry.context.textContent=direction+' · '+(owner?connectionName(owner)+' · ':'')+t.Bucket+'/'+t.Key;
    entry.progress.max=total||1;entry.progress.setAttribute('aria-label',direction+' '+t.Key);
    // Unknown totals stay indeterminate; retries can reset byte counts.
    if(total||t.Status==='completed')entry.progress.value=total?done:1;
@@ -1024,7 +1067,7 @@ function updateBucketForm(){
 }
 $('new-bucket').onclick=()=>{
  if(!profile||bucketCreating)return;const owner=connectionProfiles.find(p=>p.ID===profile);if(!owner)return;
- bucketTarget={ProfileID:profile,Connection:connectionRequest};$('bucket-context').textContent=owner.Name+' · '+owner.Region+' · '+(owner.Endpoint||'Amazon S3');
+ bucketTarget={ProfileID:profile,Connection:connectionRequest};$('bucket-context').textContent=connectionName(owner)+' · '+owner.Region+' · '+(owner.Endpoint||'Amazon S3');
  $('bucket-name').value='';$('bucket-error').textContent='';updateBucketForm();$('bucket-dialog').showModal();$('bucket-name').focus?.();
 };
 $('bucket-name').oninput=updateBucketForm;
@@ -1141,13 +1184,13 @@ $('delete').onclick=action(async()=>{
  if(chosen.length===1&&chosen[0].Folder)return previewDelete('folder',profile,bucket,chosen[0].Key,listingContext.ConnectionIdentity);
  if(chosen.some(o=>o.Folder))throw Error('Review one folder at a time before deleting.');
  const files=selectedFiles();if(!files.length)throw Error('Select files first');
- const target=listingContext;prepareDeleteDialog({kind:'files',target,files:files.map(o=>Object.freeze({...o})),connection:connectionProfiles.find(p=>p.ID===target.ProfileID)?.Name||'Selected connection',confirmation:'delete',ready:true});
+ const target=listingContext;prepareDeleteDialog({kind:'files',target,files:files.map(o=>Object.freeze({...o})),connection:connectionName(connectionProfiles.find(p=>p.ID===target.ProfileID))||'Selected connection',confirmation:'delete',ready:true});
 });
 async function previewDelete(kind,owner,name,folder,identity){
  if(deleteExecuting)return;
  if(!identity)throw Error('Refresh the connection before reviewing deletion');
  const target=Object.freeze({ProfileID:owner,Bucket:name,Prefix:folder,Kind:kind,ConnectionIdentity:identity});
- const state={kind,target,connection:connectionProfiles.find(p=>p.ID===owner)?.Name||'Selected connection',confirmation:kind==='folder'?'permanently delete':name,ready:false};
+ const state={kind,target,connection:connectionName(connectionProfiles.find(p=>p.ID===owner))||'Selected connection',confirmation:kind==='folder'?'permanently delete':name,ready:false};
  prepareDeleteDialog(state);const request=deleteRequest;
  try{
   const plan=await api('preview-delete',target);if(request!==deleteRequest||deleteState!==state)return;
