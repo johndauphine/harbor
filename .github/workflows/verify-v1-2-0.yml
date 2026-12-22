@@ -106,8 +106,46 @@ jobs:
           python -c 'import os,platform;print(platform.platform());assert os.path.isfile(os.environ["HARBOR_TEST_CHROMIUM"])'
           if [[ "$RUNNER_OS" != "Windows" ]]; then "$HARBOR_TEST_CHROMIUM" --version; else pwsh -NoProfile -Command '(Get-Item -LiteralPath $env:HARBOR_TEST_CHROMIUM).VersionInfo.ProductVersion'; fi
           node --test --test-reporter=tap tests/*.test.cjs
-      - name: Exercise the final native Windows x64 desktop ZIP with real pickers
+      - name: Check for an interactive Explorer shell on this runner
+        id: shell
         if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class ShellProbe {
+             [DllImport("user32.dll")] public static extern IntPtr GetShellWindow();
+          }
+          '@
+          $session=(Get-Process -Id $PID).SessionId
+          $interactive=[Environment]::UserInteractive -and $session -gt 0
+          $shell=[ShellProbe]::GetShellWindow()
+          Write-Host "Interactive session $interactive, existing shell $($shell -ne 0)"
+          if($interactive -and $shell -eq 0) {
+            Start-Process -FilePath "$env:SystemRoot\explorer.exe" -WindowStyle Hidden
+            for($i=0; $i -lt 20 -and [ShellProbe]::GetShellWindow() -eq 0; $i++) {Start-Sleep -Seconds 1}
+          }
+          $ready=$false
+          if($interactive -and [ShellProbe]::GetShellWindow() -ne 0) {
+            $path=Join-Path $env:GITHUB_WORKSPACE 'shell-probe'
+            [void](New-Item -ItemType Directory -Path $path)
+            $app=New-Object -ComObject Shell.Application
+            $app.Explore($path)
+            for ($i=0; $i -lt 30; $i++) {
+              $view=$app.Windows() | Where-Object {$_.Document.Folder.Self.Path -ieq $path} | Select-Object -First 1
+              if ($view) { $ready=$true; break }
+              Start-Sleep -Seconds 1
+            }
+          }
+          if (!$ready) {
+            Write-Warning 'No interactive Explorer view on this runner. Native x64 picker and selection acceptance is unverified.'
+            'Native x64 archive startup and Windows resource checks ran. The native desktop picker check requires an interactive Explorer shell and was skipped.' >> $env:GITHUB_STEP_SUMMARY
+          }
+          Write-Host "Explorer view available $ready"
+          "ready=$ready" >> $env:GITHUB_OUTPUT
+      - name: Exercise the final native Windows x64 desktop ZIP with real pickers
+        if: runner.os == 'Windows' && steps.shell.outputs.ready == 'True'
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference=$true
@@ -123,6 +161,8 @@ jobs:
           $workdir=Join-Path $env:GITHUB_WORKSPACE 'temp'
           [void](New-Item -ItemType Directory -Path $workdir)
           $env:TMP=$env:TEMP=$workdir
+          $PSNativeCommandUseErrorActionPreference=$false
           $result = ../check.exe '-test.run=^TestPackagedWindowsRoundTrip$' '-test.v' '-test.timeout=20m'
           $result | Where-Object {$_ -match '^(Verified|Reviewed|Confirmed exact|--- PASS|PASS)|PICKERS_ONLY_VERIFIED'}
+          if ($LASTEXITCODE -ne 0) {throw 'Windows x64 package test failed'}
           if (!($result -match 'PICKERS_ONLY_VERIFIED windows/amd64 files=4 markers=3 unique_completed_tasks=8 all_SHA256_match=true')) {throw 'Incomplete picker checks'}
