@@ -33,11 +33,12 @@ func desktopHandler(app *App, picker *desktopDialogs) http.Handler {
 	})
 }
 
-// Only the native dialog can provide paths. Its results stay in Go and enter
+// Only native selections can provide paths. Their results stay in Go and enter
 // the same chooser as the web fallback. Never hold a profile or chooser lock
 // while waiting for the user to close the dialog.
 type desktopDialogs struct {
 	mu          sync.Mutex
+	drops       desktopDrops
 	open        func(folder bool) ([]string, error)
 	save        func(suggested string) (string, error)
 	certificate func() (string, error)
@@ -105,10 +106,13 @@ func (p *desktopDialogs) serveUpload(w http.ResponseWriter, r *http.Request, app
 	var in struct {
 		uploadScope
 		Folder bool
+		DropID string
 	}
+	drop := r.URL.Path == "/api/desktop-upload-drop"
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&in) != nil || decoder.Decode(&struct{}{}) != io.EOF || in.Bucket == "" || in.ConnectionIdentity == "" {
+	if decoder.Decode(&in) != nil || decoder.Decode(&struct{}{}) != io.EOF || in.Bucket == "" || in.ConnectionIdentity == "" ||
+		(drop && in.Folder) || (!drop && in.DropID != "") {
 		http.Error(w, "Choose a destination before selecting files", http.StatusBadRequest)
 		return
 	}
@@ -116,16 +120,43 @@ func (p *desktopDialogs) serveUpload(w http.ResponseWriter, r *http.Request, app
 		http.Error(w, "A file selection is already in progress", http.StatusConflict)
 		return
 	}
-	defer p.mu.Unlock()
+	if drop {
+		// Drops never open an OS dialog. Their own single-use claim handles
+		// overlap. A cancelled draft must not hold the picker lock while
+		// waiting for a Windows message or walking a directory tree.
+		p.mu.Unlock()
+	} else {
+		defer p.mu.Unlock()
+	}
 	valid := func() bool {
 		identity, err := app.connectionIdentity(in.ProfileID)
 		return r.Context().Err() == nil && err == nil && identity == in.ConnectionIdentity
 	}
-	if !valid() || p.open == nil {
+	if !valid() || (!drop && p.open == nil) {
 		http.Error(w, "Refresh and review the upload destination", http.StatusBadRequest)
 		return
 	}
-	paths, err := p.open(in.Folder)
+	var paths []string
+	var err error
+	kind := &in.Folder
+	if drop {
+		if in.DropID == "" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"DropID": p.drops.begin(in.uploadScope)})
+			return
+		}
+		scan, selected := p.drops.take(r.Context(), in.uploadScope, in.DropID)
+		if len(selected) == 0 {
+			http.Error(w, "Windows could not verify this drop. Please use Add files or Add folder.", http.StatusBadRequest)
+			return
+		}
+		defer p.drops.release(in.DropID)
+		r = r.WithContext(scan)
+		paths = selected
+		kind = nil
+	} else {
+		paths, err = p.open(in.Folder)
+	}
 	if !valid() {
 		http.Error(w, "The upload destination changed. Review it again", http.StatusConflict)
 		return
@@ -137,7 +168,7 @@ func (p *desktopDialogs) serveUpload(w http.ResponseWriter, r *http.Request, app
 		_ = json.NewEncoder(w).Encode(map[string]bool{"unavailable": true})
 		return
 	}
-	files, err := collectLocalUploads(r.Context(), paths, in.Folder)
+	files, err := collectUploads(r.Context(), paths, kind)
 	if err == nil && !valid() {
 		err = errConnectionChanged
 	}

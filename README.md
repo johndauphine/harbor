@@ -240,7 +240,9 @@ An upload that completes in the current listing refreshes it and clears the old 
 
 On Windows Desktop, **Upload files** accepts one or more files. **Upload folders** picks one folder at a time, including nested and empty folders. Repeat **Add folder** to combine trees in the same draft. If Windows cannot open the picker, Harbor explains why it is showing its web chooser. Cancelling a picker always returns to the draft.
 
-In the browser and web fallback, select multiple rows or choose **Select all**. Use **Open** to go inside a directory or **Add current folder** to include the displayed folder itself. Both picker flows send only metadata and selection references to the UI. Go verifies each file before and after staging, including its identity, size and modification time. Harbor excludes links, special files and device paths. Read failures during staging leave earlier queued uploads running. For desktop drag-and-drop over 64 MiB per file, use **Add files** or **Add folder** so the bytes stay outside WebView2.
+In the browser and web fallback, select multiple rows or choose **Select all**. Use **Open** to go inside a directory or **Add current folder** to include the displayed folder itself. Both picker flows send only metadata and selection references to the UI. Go verifies each file before and after staging, including its identity, size and modification time. Harbor excludes links, special files and device paths. Read failures during staging leave earlier queued uploads running.
+
+On Windows Desktop, drag files, folders or both from Explorer onto the current bucket’s file list or the open upload review. Harbor checks the selection in Go and adds it to the review, including empty directories. Files over 64 MiB can follow this path without crossing the WebView2 bridge as bytes. If Windows cannot verify a drop, use **Add files** or **Add folder**. The browser edition accepts drops in its upload dialog.
 
 ## Save As
 

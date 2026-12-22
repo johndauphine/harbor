@@ -81,6 +81,22 @@ func TestReviewedTargetTemporarilyLocked(t *testing.T) {
 	}
 }
 
+func TestDesktopDropSource(t *testing.T) {
+	if !dropSource("http://wails.localhost/") {
+		t.Fatal("desktop origin rejected")
+	}
+	for _, raw := range []string{"http://wails.localhost:1234/", "https://wails.localhost/", "http://wails.localhost.example/", "http://wails.localhost@other.invalid/", "http://another@wails.localhost/", "http://wails.localhost/another-page", "file:///C:/sample"} {
+		if dropSource(raw) {
+			t.Errorf("unexpected origin accepted %s", raw)
+		}
+	}
+	for _, path := range []string{"\\\\server\\share\\file", "\\\\?\\C:\\sample", "\\\\.\\pipe\\test"} {
+		if _, err := collectUploads(t.Context(), []string{path}, nil); err == nil {
+			t.Errorf("desktop accepted %q", path)
+		}
+	}
+}
+
 func TestPickerReusesSTA(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -392,6 +408,20 @@ func TestDesktopWindowSmoke(t *testing.T) {
    }
    throw Error(problem+' '+get('message').textContent);
   };
+  // Check the actual pinned Windows adapter. A page-created File with
+  // the name of a real fixture file cannot authorize reading that file.
+  await browse();
+  const target={ProfileID:profile,ConnectionIdentity:fixture.ConnectionIdentity,Bucket:bucket,Prefix:prefix};
+  const {DropID}=await api('desktop-upload-drop',target);
+  if(!DropID)throw Error('Windows drop adapter unavailable');
+  const data=new DataTransfer();
+  data.items.add(new File(['fake'],fixture.Path+'\\ca.pem'));
+  get('file-list').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data}));
+  if(get('upload-dialog').open)throw Error('Synthetic drop opened an upload');
+  try{window.chrome.webview.postMessageWithAdditionalObjects('harbor:drop:'+DropID,Array.from(data.files))}catch{}
+  let rejected=false;
+  try{await api('desktop-upload-drop',{...target,DropID})}catch(error){rejected=error.message.includes('could not verify')}
+  if(!rejected)throw Error('Synthetic file accepted as a native selection');
   get('add').click();
   const picker=get('ca-browse'),field=get('connection-CAFile');
   if(picker.hidden||picker.type!=='button'||!picker.getAttribute('aria-label'))throw Error('Missing CA Browse button');

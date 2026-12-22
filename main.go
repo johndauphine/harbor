@@ -222,7 +222,7 @@ func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.H
 			case "/api/desktop-ca-pick":
 				picker.serveCertificate(w, r)
 				return
-			case "/api/desktop-upload-pick":
+			case "/api/desktop-upload-pick", "/api/desktop-upload-drop":
 				picker.serveUpload(w, r, a, &chooser)
 				return
 			case "/api/desktop-save-pick", "/api/desktop-save-item", "/api/desktop-save-release":
@@ -251,6 +251,7 @@ func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.H
 			Current            bool
 			Ticket             string
 			Tickets            []string
+			DropID             string
 			Name               string
 			Confirmation       string
 			Mode               string
@@ -325,6 +326,9 @@ func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.H
 		case "/api/upload-selection":
 			value, err = chooser.choose(r.Context(), scope, in.LocationID, in.Names, in.Folder, in.Current)
 		case "/api/upload-release":
+			if picker != nil && in.DropID != "" {
+				picker.drops.release(in.DropID)
+			}
 			chooser.release(in.Tickets)
 		case "/api/upload-local":
 			if in.Path != "" {

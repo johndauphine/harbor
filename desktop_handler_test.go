@@ -6,7 +6,62 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestDesktopDropRetry(t *testing.T) {
+	app := NewApp()
+	p := Profile{ID: "local", Endpoint: "https://fixture.invalid"}
+	app.profiles = []Profile{p}
+	picker := &desktopDialogs{open: func(bool) ([]string, error) { return nil, nil }}
+	picker.drops.enable()
+	defer picker.drops.stop()
+	handler := desktopHandler(app, picker)
+	scope := uploadScope{ProfileID: p.ID, ConnectionIdentity: connectionIdentity(p), Bucket: "bucket"}
+	run := func(route, token string) int {
+		body := fmt.Sprintf(`{"ProfileID":"local","Bucket":"bucket","ConnectionIdentity":"%s","DropID":"%s"}`, scope.ConnectionIdentity, token)
+		req := httptest.NewRequest("POST", "http://wails.localhost/api/"+route, strings.NewReader(body))
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		return resp.Code
+	}
+	for _, retry := range []bool{false, true} {
+		token := picker.drops.begin(scope)
+		first := make(chan int, 1)
+		go func() { first <- run("desktop-upload-drop", token) }()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			picker.drops.mu.Lock()
+			claimed := picker.drops.pending != nil && picker.drops.pending.cancel != nil
+			picker.drops.mu.Unlock()
+			if claimed {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("no pending claim")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if run("desktop-upload-pick", "") != 200 {
+			t.Fatal("pending drop blocked a picker")
+		}
+		if retry {
+			if run("desktop-upload-drop", "") != 200 {
+				t.Fatal("pending drop blocked a new selection")
+			}
+		} else if run("upload-release", token) != 200 {
+			t.Fatal("could not cancel pending drop")
+		}
+		select {
+		case status := <-first:
+			if status != 400 {
+				t.Fatalf("cancelled response %d", status)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("pending drop did not stop")
+		}
+	}
+}
 
 func TestDesktopPickerGuards(t *testing.T) {
 	app := NewApp()

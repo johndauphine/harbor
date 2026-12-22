@@ -114,6 +114,9 @@ function fixtureAPI() {
    if(fixture.saveLocationError)throw Error(fixture.saveLocationError);
    const folder = request.Path || '/fixture/save';
    value = {Path: folder, Home: '/fixture/save', Parent: '/fixture/save', Folders: folder === '/fixture/save' ? ['subfolder'] : []};
+  } else if (route === 'desktop-upload-drop') {
+   (fixture.drops??=[]).push(request);
+   value=await fixture.onDrop(request);
   } else if (route === 'desktop-upload-pick') {
    (fixture.nativePicks??=[]).push(request);
    value=fixture.onNativePicker?await fixture.onNativePicker(request):{unavailable:true};
@@ -121,6 +124,7 @@ function fixtureAPI() {
    const folder = request.Path || '/fixture/upload';
    value = {LocationID:'location'+folder, Path:folder, Home:'/fixture', Parent:'/fixture', Folders:['reports'], Files:[{Name:'upload.txt',Size:4},{Name:'second.txt',Size:6}]};
   } else if (route === 'upload-release') {
+   if(request.DropID)(fixture.releasedDrops??=[]).push(request.DropID);
    (fixture.released ??= []).push(...request.Tickets);value=null;
   } else if (route === 'upload-selection') {
    value=fixture.onPicker?await fixture.onPicker(request):request.Folder?
@@ -364,9 +368,108 @@ test('the browser never asks for native paths and desktop fallback explains why 
   assert.equal(get('local-help').textContent.includes('Windows picker unavailable'),desktop);
  }
 });
+function explorerDrop(files,overrides={}){
+ return {isTrusted:true,preventDefault(){},stopPropagation(){},dataTransfer:{types:['Files'],files},...overrides};
+}
+test('Explorer drop opens one review, keeps its destination and releases duplicate tickets',async()=>{
+ const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
+ const large={name:'Large.bin',size:731*1024**2,arrayBuffer(){throw Error('Read file in renderer')}},folder={name:'Folder'};
+ const sent=[];
+ context.window.chrome={webview:{postMessageWithAdditionalObjects:(key,items)=>sent.push({key,items})}};
+ let n=0;
+ fixture.onDrop=r=>r.DropID?{entries:[
+  {name:large.name,size:large.size,path:large.name,ticket:'ticket'+n},
+  {name:'empty',size:0,path:'Folder/empty',folder:true}
+ ]}:{DropID:'native'+(++n)};
+ const files=[large,folder];
+ const pending=get('file-list').ondrop(explorerDrop(files));
+ files.length=0; // Windows protects the data store once the event returns.
+ await pending;
+ assert.equal(get('upload-dialog').open,true);
+ assert.equal(get('upload-rows').children.length,2);
+ assert.equal(sent.length,1);assert.equal(sent[0].key,'harbor:drop:native1');
+ assert.equal(sent[0].items[0],large);assert.equal(sent[0].items[1],folder);
+ assert.equal(fixture.drops.length,2);
+ assert.deepEqual(fixture.drops[0],{ProfileID:'fixture-profile',Bucket:'fixture-bucket',Prefix:'',ConnectionIdentity:'fixture-listing-identity'});
+ assert.deepEqual(fixture.drops[1],{...fixture.drops[0],DropID:'native1'});
+ assert.equal(get('upload-dropzone').ondrop,undefined);
+ await get('upload-form').ondrop(explorerDrop([large,folder]));
+ assert.equal(get('upload-rows').children.length,2);
+ assert.match(get('upload-error').textContent,/already in the list/);
+ assert.deepEqual(fixture.released,['ticket2']);
+ assert.equal(fixture.uploads.length,0);assert.equal(fixture.markers,undefined);
+ get('upload-confirm').click();await settle();
+ assert.equal(fixture.uploads.length,1);
+ assert.equal(fixture.uploads[0].Ticket,'ticket1');
+ assert.equal(fixture.uploads[0].Key,large.name);
+ assert.deepEqual(fixture.markers.map(r=>r.Key),['Folder/','Folder/empty/']);
+});
+test('Explorer drops ignore synthetic events, unrelated dialogs and stale listings',async()=>{
+ const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
+ const pane=get('file-list'),files=[{name:'small'}];
+ context.window.chrome={webview:{postMessageWithAdditionalObjects(){throw Error('unexpected callback')}}};
+ await pane.ondrop(explorerDrop(files,{isTrusted:false}));
+ await pane.ondrop(explorerDrop(files,{dataTransfer:{types:['text/plain']}}));
+ document.querySelector=()=>get('question-dialog');
+ await pane.ondrop(explorerDrop(files));
+ assert.ok(!get('upload-dialog').open);
+ document.querySelector=()=>null;
+ get('upload').click();await get('upload-add-folder').onclick();
+ await get('upload-form').ondrop(explorerDrop(files));
+ assert.ok(get('local-dialog').open);get('local-cancel').click();get('upload-cancel').click();
+ vm.runInContext("prefix='elsewhere/'",context);
+ await pane.ondrop(explorerDrop(files));
+ assert.ok(!get('upload-dialog').open);
+ assert.equal(fixture.drops,undefined);
+ const browser=await modelFixture();
+ assert.equal(browser.document.getElementById('file-list').ondrop,undefined);
+ assert.equal(typeof browser.document.getElementById('upload-dropzone').ondrop,'function');
+});
+test('a file-pane drop locks its own draft before a synchronous cancel and reopen',async()=>{
+ const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
+ const sent=[];
+ context.window.chrome={webview:{postMessageWithAdditionalObjects:(...args)=>sent.push(args)}};
+ fixture.onDrop=r=>r.DropID?{entries:[{name:'old',path:'old',ticket:'wrong'}]}:{DropID:'old-id'};
+ const pending=get('file-list').ondrop(explorerDrop([{name:'old'}]));
+ assert.equal(get('upload-add-files').disabled,true);
+ get('upload-cancel').click();
+ vm.runInContext("bucket='other';prefix='new/'",context);
+ get('upload').click();
+ await pending;
+ assert.equal(get('upload-dialog').open,true);
+ assert.equal(get('upload-destination').textContent,'s3://other/new/');
+ assert.equal(get('upload-rows').children.length,0);
+ assert.equal(get('upload-add-files').disabled,false);
+ assert.deepEqual(sent,[]);
+ assert.deepEqual(fixture.releasedDrops,['old-id']);
+ assert.equal(fixture.drops.length,1);
+ assert.equal(fixture.drops[0].Bucket,'fixture-bucket');
+});
+test('stale and overlapping native drops never modify another draft or destination',async()=>{
+ for(const cancel of [true,false]){
+  const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
+  context.window.chrome={webview:{postMessageWithAdditionalObjects(){}}};
+  let finish;
+  fixture.onDrop=r=>r.DropID?new Promise(resolve=>{finish=resolve}):{DropID:'old'};
+  const pending=get('file-list').ondrop(explorerDrop([{name:'file'}]));
+  await settle();
+  await get('upload-form').ondrop(explorerDrop([{name:'other'}]));
+  assert.equal(fixture.drops.length,2);
+  if(cancel){get('upload-cancel').click();get('upload').click();assert.deepEqual(fixture.releasedDrops,['old'])}
+  else vm.runInContext('connectionRequest++',context);
+  finish({entries:[{name:'file',path:'file',ticket:'old-ticket',size:4}]});
+  await pending;await settle();
+  assert.deepEqual(fixture.released,['old-ticket']);
+  assert.equal(fixture.uploads.length,0);
+  assert.equal(get('upload-rows').children.length,0);
+  assert.equal(get('upload-confirm').disabled,true);
+  if(cancel)assert.equal(get('upload-error').textContent,'');
+  else assert.match(get('upload-error').textContent,/destination changed/);
+ }
+});
 test('desktop large dropped files direct users to the chooser before reading bytes',async()=>{
  const {document,fixture}=await modelFixture(true),get=id=>document.getElementById(id);
- get('upload').click();await dropFiles(document,[{name:'large.bin',size:731*1024**2}]);
+ get('upload').click();await get('upload-form').ondrop(explorerDrop([{name:'large.bin',size:731*1024**2}]));
  assert.equal(get('upload-rows').children.length,0);assert.match(get('upload-error').textContent,/use Add files or Add folder/);assert.equal(fixture.uploads.length,0);
 });
 

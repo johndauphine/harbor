@@ -40,11 +40,10 @@ func TestSharedUploadReview(t *testing.T) {
 			host := "localhost"
 			handler := webHandler(app, host, "test-session")
 			var selections []string
+			picker := &desktopDialogs{open: func(bool) ([]string, error) { return selections, nil }}
 			if desktop {
 				host = "wails.localhost"
-				handler = desktopHandler(app, &desktopDialogs{open: func(bool) ([]string, error) {
-					return selections, nil
-				}})
+				handler = desktopHandler(app, picker)
 			}
 			dir, err := filepath.EvalSymlinks(t.TempDir())
 			if err != nil {
@@ -85,7 +84,7 @@ func TestSharedUploadReview(t *testing.T) {
 					t.Fatalf("%s status=%d expected=%d body=%s", route, response.Code, status, response.Body)
 				}
 				encodedDir, _ := json.Marshal(dir)
-				if route == "desktop-upload-pick" && bytes.Contains(response.Body.Bytes(), encodedDir[1:len(encodedDir)-1]) {
+				if strings.HasPrefix(route, "desktop-upload-") && bytes.Contains(response.Body.Bytes(), encodedDir[1:len(encodedDir)-1]) {
 					t.Fatal("picker disclosed its local parent directory")
 				}
 				if out != nil {
@@ -132,6 +131,7 @@ func TestSharedUploadReview(t *testing.T) {
 				call("upload-local", map[string]any{"Ticket": picked.Entries[1].Ticket, "Key": "review/b"}, 400, nil)
 			} else {
 				call("desktop-upload-pick", nil, 404, nil)
+				call("desktop-upload-drop", nil, 404, nil)
 			}
 			call("upload-selection", map[string]any{"LocationID": loc.LocationID, "Names": []string{"Bundle", "Second"}, "Folder": true}, 200, &entries)
 			if len(entries) != 3 || !entries[0].Folder || entries[0].Path != "Bundle/empty" || entries[1].Path != "Bundle/inside/file.txt" || !entries[2].Folder {
@@ -145,6 +145,37 @@ func TestSharedUploadReview(t *testing.T) {
 					t.Fatalf("incorrect native folder tree: %+v", picked.Entries)
 				}
 				entry = picked.Entries[1]
+				const drop = "desktop-upload-drop"
+				var d struct{ DropID string }
+				call(drop, nil, 200, &d)
+				if d.DropID != "" {
+					t.Fatal("disabled adapter authorized a drop")
+				}
+				picker.drops.enable()
+				defer picker.drops.stop()
+				call(drop, map[string]any{"Path": filepath.Join(dir, "a")}, 400, nil)
+				call(drop, map[string]any{"ConnectionIdentity": "stale"}, 400, nil)
+				call(drop, map[string]any{"DropID": "forged"}, 400, nil)
+				call(drop, nil, 200, &d)
+				if d.DropID == "" {
+					t.Fatal("missing drop ID")
+				}
+				claim := map[string]any{"DropID": d.DropID}
+				call("desktop-upload-pick", claim, 400, nil)
+				picker.drops.receive(d.DropID, []string{filepath.Join(dir, "b"), filepath.Join(dir, "Bundle")})
+				picker.drops.receive(d.DropID, []string{filepath.Join(dir, "a")})
+				call(drop, map[string]any{"DropID": d.DropID, "Bucket": "other"}, 400, nil)
+				call(drop, map[string]any{"DropID": d.DropID, "Prefix": "another/"}, 400, nil)
+				call(drop, claim, 200, &picked)
+				call(drop, claim, 400, nil)
+				got := picked.Entries
+				if len(got) != 3 || got[0].Path != "b" || got[0].Ticket == "" || !got[1].Folder || got[1].Path != "Bundle/empty" ||
+					got[2].Path != entry.Path || got[2].Ticket == "" {
+					t.Fatalf("wrong mixed drop: %+v", got)
+				}
+				write("b", "changed after drop")
+				call("upload-local", map[string]any{"Ticket": got[0].Ticket, "Key": "review/b"}, 400, nil)
+				entry = got[2]
 			}
 			request := map[string]any{"Ticket": entry.Ticket, "Key": "review/" + entry.Path}
 			for _, bad := range []map[string]any{{"Bucket": "elsewhere"}, {"Prefix": "wrong/"}, {"Key": "review/elsewhere.txt"}, {"Path": filepath.Join(dir, "b")}, {"ConnectionIdentity": "changed"}, {"Ticket": "forged"}} {

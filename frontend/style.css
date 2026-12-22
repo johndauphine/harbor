@@ -869,6 +869,12 @@ dialog::backdrop {
   transition:background .12s,border-color .12s;
 }
 
+#file-list.drag-over {
+  outline:3px dashed var(--focus);
+  outline-offset:-4px;
+  background:var(--blue-soft);
+}
+
 #upload-dropzone:hover,#upload-dropzone.drag-over {
   border-color:var(--blue);
   background:var(--blue-soft);
