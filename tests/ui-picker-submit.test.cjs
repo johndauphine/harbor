@@ -81,6 +81,7 @@ function fixtureAPI() {
  };
  fixture.confirm = text => { fixture.confirmations.push(text); return true; };
  fixture.fetch = async (url, options) => {
+  if(url.startsWith('/api/desktop-'))(fixture.desktopCalls??=[]).push(url);
   if(options.headers['X-Harbor-Batch'])(fixture.entries??=[]).push([url.split('?')[0],options.headers['X-Harbor-Batch']]);
   if (url.startsWith('/api/upload?')) {
    const query = new URL(url, 'http://localhost').searchParams;
@@ -102,6 +103,9 @@ function fixtureAPI() {
   else if (route === 'object-info') {
    (fixture.info ??= []).push(request);
    value = fixture.onInfo ? await fixture.onInfo(request) : {Rows:[[request.Kind,'example value']]};
+  }
+  else if(route==='transfer-tuning'){
+   value={Mode:'fixed',Scheduler:{ActiveBulk:0,WaitingBulk:0,BulkLimit:2},Resources:{LogicalCPUs:4}};
   }
   else if(route==='desktop-reveal'){
    (fixture.reveals??=[]).push(request);
@@ -453,14 +457,24 @@ test('native errors do not open another picker and a late selection is released 
  assert.deepEqual(fixture.released,['late']);assert.equal(get('upload-rows').children.length,0);
  assert.equal(get('upload-add-files').disabled,false); assert.equal(fixture.uploads.length,0);
 });
-test('the browser never asks for native paths and desktop fallback explains why it opened',async()=>{
- for(const desktop of [true,false]){
-  const {document,fixture}=await modelFixture(desktop),get=id=>document.getElementById(id);
-  get('upload').click();await get('upload-add-files').onclick();
-  assert.equal(get('local-dialog').open,true);
-  assert.equal(!!fixture.nativePicks,desktop);
-  assert.equal(get('local-help').textContent.includes('Windows picker unavailable'),desktop);
- }
+test('browser pickers never request private desktop routes',async()=>{
+ const {document,fixture}=await modelFixture();
+ await exerciseSave(document,fixture,assert.ok);
+ await exerciseUpload(document,fixture,assert.ok);
+ assert.doesNotMatch(document.getElementById('local-help').textContent,/Windows picker unavailable/);
+ assert.equal(fixture.desktopCalls,undefined);
+});
+
+test('unavailable Windows pickers explain fallback and still require explicit submission',async()=>{
+ const {document,fixture}=await modelFixture(true),get=id=>document.getElementById(id);
+ await exerciseSave(document,fixture,assert.ok);
+ assert.match(get('save-hint').textContent,/Windows picker unavailable/);
+ assert.equal(fixture.savePicks.length,1);
+ assert.equal(get('save-name').readOnly,false);
+ await exerciseUpload(document,fixture,assert.ok);
+ assert.deepEqual(fixture.nativePicks.map(p=>p.Folder),[false,true]);
+ assert.match(get('local-help').textContent,/Windows picker unavailable/);
+ assert.equal(fixture.entries.length,6); // one download, two markers and three uploads
 });
 function explorerDrop(files,overrides={}){
  return {isTrusted:true,preventDefault(){},stopPropagation(){},dataTransfer:{types:['Files'],files},...overrides};
@@ -1292,7 +1306,37 @@ async function exerciseObjectTabs(document,fixture,check){
  check(fixture.info.every(r=>r.Key==='report.txt'&&r.ConnectionIdentity==='fixture-listing-identity'),'Each panel uses the displayed listing identity');
 }
 
-test('desktop menus, Open, object tabs, task dock and explicit picker confirmation in Chromium', {timeout: 70000}, t => {
+async function exerciseBrowserOnly(document, fixture, check) {
+ const get=id=>document.getElementById(id);
+ get('add').click();
+ check(get('connection').open&&get('ca-browse').hidden&&!get('connection-CAFile').readOnly,'Browser keeps manual CA entry');
+ get('close').click();
+ get('new-bucket').click();
+ check(get('bucket-dialog').open,'Bucket form opens');
+ get('bucket-cancel').click();
+ for(const command of ['performance','about']){
+  get(command).click();await settle();
+  const dialog=get(command+'-dialog');
+  check(dialog.open,command+' dialog opens');
+  dialog.querySelector('button').click();await settle();
+  check(!dialog.open,command+' dialog closes');
+ }
+ const previous=fixture.uploads.length;
+ get('upload').click();
+ get('action-menu').querySelector('button').click();await settle();
+ get('local-cancel').click();await settle();
+ const data=new DataTransfer();
+ data.items.add(new File(['browser bytes'],'browser drop.txt'));
+ get('upload-dropzone').dispatchEvent(new DragEvent('drop',{dataTransfer:data,cancelable:true,bubbles:true}));
+ await settle();
+ check(get('upload-rows').textContent.includes('browser drop.txt')&&fixture.uploads.length===previous,'Browser drop waits for review');
+ get('upload-confirm').click();await settle();
+ const sent=fixture.uploads.at(-1);
+ check(fixture.uploads.length===previous+1&&sent.Key==='browser drop.txt'&&await sent.file.text()==='browser bytes','Browser submits the dropped file once');
+ check(!fixture.desktopCalls,'Browser issued a desktop command');
+}
+
+test('browser dialogs, drop, transfer review, Open and Tasks in Chromium', {timeout: 70000}, t => {
  const browser = findChromium();
  if (!browser) { t.skip('Chromium unavailable; set HARBOR_TEST_CHROMIUM to run native browser coverage. DOM activation regressions still run.'); return; }
  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'harbor-picker-test-'));
@@ -1312,6 +1356,7 @@ test('desktop menus, Open, object tabs, task dock and explicit picker confirmati
     await exerciseHTMLDialogs(document, fixture, check);
     await exerciseUpload(document, fixture, check);
     await exerciseObjectTabs(document, fixture, check);
+    await exerciseBrowserOnly(document, fixture, check);
     output.textContent = JSON.stringify({ok: true});
    }
    catch (error) { output.textContent = JSON.stringify({ok: false, error: error.message, stack: error.stack}); }
@@ -1322,7 +1367,7 @@ test('desktop menus, Open, object tabs, task dock and explicit picker confirmati
   const html = markup.replace('<link rel="stylesheet" href="/style.css">', () => '<style>' + frontend('style.css') + '</style>')
    .replace('<script src="/theme.js"></script>', () => inline(frontend('theme.js')))
    .replace('<script src="/app.js"></script>', () => inline(before) + inline(source))
-   .replace('<script src="/workspace.js"></script>', () => inline(frontend('workspace.js')) + inline(String(exerciseSelections)) + inline(String(exerciseWorkspace)) + inline(String(exerciseTaskUpdates)) + inline(String(exerciseBulkTransferControls)) + inline(String(exerciseHTMLDialogs)) + inline(String(exerciseObjectTabs)) + inline(after));
+   .replace('<script src="/workspace.js"></script>', () => inline(frontend('workspace.js')) + inline(String(exerciseSelections)) + inline(String(exerciseWorkspace)) + inline(String(exerciseTaskUpdates)) + inline(String(exerciseBulkTransferControls)) + inline(String(exerciseHTMLDialogs)) + inline(String(exerciseObjectTabs)) + inline(String(exerciseBrowserOnly)) + inline(after));
   assert.ok(html.includes('picker-test-result'), 'Actual HTML must include the injected browser scenario');
   const filename = path.join(temporary, 'fixture.html'); fs.writeFileSync(filename, html);
   // Exercise deep navigation in a short window with space-consuming scrollbars.

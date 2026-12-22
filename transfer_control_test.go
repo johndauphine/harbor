@@ -228,14 +228,33 @@ func TestCancelAllCleansOnlyReviewedStoppedWork(t *testing.T) {
 	}
 	partial := download.partialPath
 	checkpoint(t, app, download)
+	// Neither an already completed download nor a neighboring file belongs to
+	// this cancellation, even if the caller included a stale completed ID.
+	complete := journalEntry(t, app, p, "download", "already-saved")
+	complete.Status = "completed"
+	complete.SavedPath = filepath.Join(filepath.Dir(destination), "already-saved")
+	complete.destination = &downloadTarget{Path: complete.SavedPath}
+	unrelated := filepath.Join(filepath.Dir(destination), ".harbor-download-unrelated")
+	for _, file := range []string{complete.SavedPath, unrelated} {
+		if err := os.WriteFile(file, []byte("preserve"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkpoint(t, app, complete)
 	later := journalEntry(t, app, p, "download", "queued-after-review")
 	later.Status = "queued"
 	checkpoint(t, app, later)
 
-	requireTransferControl(t, app, "cancel", []string{upload.ID, download.ID}, 2)
+	requireTransferControl(t, app, "cancel", []string{upload.ID, download.ID, complete.ID}, 2)
 	canceledUpload := waitLargeTransfer(t, app, upload.ID, "cancelled")
 	waitLargeTransfer(t, app, download.ID, "cancelled")
 	waitLargeTransfer(t, app, later.ID, "queued")
+	waitLargeTransfer(t, app, complete.ID, "completed")
+	for _, file := range []string{complete.SavedPath, unrelated} {
+		if data, err := os.ReadFile(file); err != nil || string(data) != "preserve" {
+			t.Fatalf("Cancel All changed %s: %v", filepath.Base(file), err)
+		}
+	}
 	if canceledUpload.checkpoint != nil || canceledUpload.Resumable || aborts.Load() != 1 {
 		t.Fatal("Cancel did not retire the recorded multipart upload")
 	}

@@ -95,6 +95,26 @@ test('download all files is explicitly scoped to the bucket root and requires Sa
  assert.equal(h.calls('download').length,0);
 });
 
+test('whole-bucket Save queues each page once, preserving markers and paths outside the current view',async()=>{
+ const h=await setup();await h.go('parent/');
+ const pages=new Map([
+  ['',page([file('outside.txt')],'second')],
+  ['second',page([{Key:'parent/empty/',Folder:true}],'last')],
+  ['last',page([file('parent/deep/inside.txt')])]
+ ]);
+ h.setResponder('download-list',req=>pages.get(req.Token));
+ await h.context.downloadSelection(true);
+ const scope={ProfileID:'one',Bucket:'bucket-a',ConnectionIdentity:'listing-identity'};
+ assert.deepEqual(h.calls('download-list'),[...pages.keys()].map(Token=>({...scope,Prefix:'',Token,WholeBucket:true})));
+ assert.equal(h.calls('download').length,0);
+ assert.match(h.get('save-summary').textContent,/2 files.*1 folder marker/);
+ await h.get('save-form').onsubmit({preventDefault(){}});
+ assert.deepEqual(h.calls('download'),['outside.txt','parent/empty/','parent/deep/inside.txt'].map(Key=>({
+  ...scope,Key,Relative:Key,Path:'/Downloads',Overwrite:false
+ })));
+ assert.equal(h.get('save-dialog').open,false);
+});
+
 test('partial path input filters the parent without trimming matching folder names or changing uploads',async()=>{
  const h=await setup();
  h.setResponder('browse',()=>page([{Key:'team/projects/',Folder:true},file('team/proposal.docx')]));

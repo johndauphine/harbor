@@ -1,0 +1,58 @@
+name: Windows desktop acceptance
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-acceptance.yml
+      - scripts/windows-*.ps1
+      - desktop_package_windows_test.go
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: ARM64 desktop pickers and downloads (no pointer drag)
+    if: github.event.repository.visibility == 'public' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    steps:
+      - name: Check native architecture and desktop session
+        shell: pwsh
+        run: |
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class DesktopProbe {
+              [DllImport("user32.dll")] public static extern IntPtr GetShellWindow();
+              [DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+              [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr desktop);
+              [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+          }
+          '@
+          $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          $session = (Get-Process -Id $PID).SessionId
+          $desktop = [DesktopProbe]::OpenInputDesktop(0,$false,1)
+          $shell = [DesktopProbe]::GetShellWindow()
+          $interactive = [Environment]::UserInteractive -and $session -gt 0 -and $desktop -ne 0
+          if ($desktop -ne 0) { [void][DesktopProbe]::CloseDesktop($desktop) }
+          Write-Host "OS $arch, session $session, interactive $interactive, Explorer shell $($shell -ne 0), monitors $([DesktopProbe]::GetSystemMetrics(80))"
+          if ($arch -ne 'Arm64') { throw 'Expected a native ARM64 runner' }
+          if (!$interactive -or $shell -eq 0) { throw 'Interactive Windows and Explorer are required' }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify packaged pickers, download and history on loopback MinIO
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          # Hosted sessions permit UI Automation but can block mouse hit testing.
+          # A full acceptance run still requires the independent Explorer drag.
+          ./scripts/windows-acceptance.ps1 -Automate -PickersOnly
