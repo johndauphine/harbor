@@ -30,6 +30,7 @@ func init() {
 }
 
 type taskbarButton struct {
+	notifications *notificationIcon
 	hwnd, created uintptr
 	invoke        func(func()) bool
 	generation    atomic.Uint64
@@ -65,8 +66,16 @@ func taskbarMessage(hwnd, msg, w, l, subclass, ref uintptr) uintptr {
 		case b.created:
 			b.generation.Add(1)
 		case 0x0082: // WM_NCDESTROY
+			if n := b.notifications; n != nil {
+				n.settings.closed.Store(true)
+				n.remove()
+			}
 			taskbarWindows.Delete(hwnd)
 			removeSubclass.Call(hwnd, taskbarCallback, subclass)
+		default:
+			if n := b.notifications; n != nil && n.click(hwnd, msg, l) {
+				return 0
+			}
 		}
 	}
 	result, _, _ := nextSubclass.Call(hwnd, msg, w, l)

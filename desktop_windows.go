@@ -71,10 +71,12 @@ func chooseWindowsUpload(window context.Context, folder bool) ([]string, error) 
 
 func desktopOptionsWithPickers(app *App, choose windowsPickers) *options.App {
 	saved := app.loadWindowPreference()
+	notifications := app.desktopNotificationSettings()
 	var showOnce sync.Once
 	var window context.Context
 	ready := make(chan struct{})
 	picker := &desktopDialogs{
+		notifications: notifications,
 		certificate: func() (string, error) {
 			select {
 			case <-ready:
@@ -110,9 +112,14 @@ func desktopOptionsWithPickers(app *App, choose windowsPickers) *options.App {
 		OnDomReady: func(ctx context.Context) {
 			showOnce.Do(func() {
 				window = ctx
-				bar := new(taskbarButton)
+				icon := &notificationIcon{settings: notifications, shell: sendShellIcon, accepts: acceptsNotices,
+					focusTasks: func() { wailsruntime.EventsEmit(ctx, "harbor:show-transfers") }}
+				bar := &taskbarButton{notifications: icon}
 				installWindowHooks(ctx, &picker.drops, bar)
-				app.monitorDesktop(bar.update)
+				app.monitorDesktop(func(progress desktopProgress, reports []batchSummary) {
+					bar.update(progress)
+					icon.update(bar, reports)
+				})
 				close(ready)
 				placed := restoreDesktopWindow(ctx, saved)
 				wailsruntime.WindowShow(ctx)
@@ -122,6 +129,7 @@ func desktopOptionsWithPickers(app *App, choose windowsPickers) *options.App {
 			})
 		},
 		OnBeforeClose: func(context.Context) bool {
+			notifications.closed.Store(true)
 			app.beginShutdown()
 			picker.drops.stop()
 			if err := app.saveWindowPreference(readWindowPreference()); err != nil {

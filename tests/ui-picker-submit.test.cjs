@@ -685,6 +685,7 @@ function findChromium() {
 
 async function exerciseWorkspace(document, fixture, check) {
  const get = id => document.getElementById(id);
+ check(get('windows-alerts').hidden&&!get('notify-batches').offsetWidth,'The browser has no Windows notification control');
  const command = id => document.querySelector('#menubar [data-command="' + id + '"]');
  check(document.querySelector('.app-header b')?.innerText==='Harbor' && get('account-switch').contains(get('workspace-name')), 'Browser retains its separate connection shortcut');
  get('account-switch').click();

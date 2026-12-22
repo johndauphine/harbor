@@ -266,7 +266,9 @@ func TestDesktopWindowSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	taskbarTest := os.Getenv("HARBOR_TASKBAR_TEST") == "1"
-	fixtureJSON, _ := json.Marshal(map[string]any{"ProfileID": profile.ID, "ConnectionIdentity": profile.Identity, "Path": dir, "Large": large, "Taskbar": taskbarTest})
+	notifyTest := os.Getenv("HARBOR_NOTIFICATION_TEST") == "1"
+	probe := notificationProbe{sent: make(chan error, 4)}
+	fixtureJSON, _ := json.Marshal(map[string]any{"ProfileID": profile.ID, "ConnectionIdentity": profile.Identity, "Path": dir, "Large": large, "Taskbar": taskbarTest, "Notify": notifyTest})
 	// Exercise the fallback for files and the native result path for folders.
 	// Neither route should display an unattended OS dialog in this smoke test.
 	folderAttempt := 0
@@ -333,6 +335,21 @@ func TestDesktopWindowSmoke(t *testing.T) {
 	closed := make(chan struct{})
 	windowContext := make(chan context.Context, 1)
 	opts.AssetServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if notifyTest && r.URL.Path == "/desktop-test-notifications" {
+			step := r.URL.Query().Get("step")
+			if err := probe.run(step); errors.Is(err, errTestQuiet) {
+				t.Log("Windows requested quiet. Checking the in-app status instead of delivery.")
+				w.WriteHeader(http.StatusAccepted)
+				return
+			} else if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			} else if step == "result" {
+				t.Log("Shell_NotifyIconW accepted the synthetic batch summary.")
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if taskbarTest && r.URL.Path == "/desktop-test-progress" {
 			ctx := <-windowContext
 			defer func() { windowContext <- ctx }()
@@ -619,6 +636,47 @@ func TestDesktopWindowSmoke(t *testing.T) {
   get('question-yes').click();
   await until(async()=>(await findTask(cancelTask.ID))?.Status==='cancelled','Cancel All did not cancel the active download');
   await taskbar('clear');
+  if(fixture.Notify){
+   const probe=async step=>{
+    const response=await fetch('/desktop-test-notifications?step='+step);
+    if(!response.ok)throw Error(await response.text());
+    if(response.status===202)await until(async()=>(await api('desktop-notifications')).Message.includes('paused the last alert'),'Missing quiet-mode status');
+   };
+   const tools=get('tools-menu'),check=get('notify-batches'),status=get('notify-status');
+   await probe('prepare');
+   tools.open=true;
+   await until(()=>!check.disabled,'Missing notification setting');
+   if(check.checked||get('windows-alerts').hidden)throw Error('Windows notification default');
+   check.focus();check.click();
+   await until(()=>status.textContent.includes('On while'),'Windows notification registration failed');
+   if(document.activeElement!==check||!check.checked)throw Error('Lost notification setting focus');
+   tools.open=false;
+   const scope={ProfileID:fixture.ProfileID,ConnectionIdentity:fixture.ConnectionIdentity,Bucket:'bucket'};
+   const id=await beginDesktopBatch('download',scope,1);
+   const noticeJob=await api('download',{...scope,Key:'private-notice.txt',Name:'private-notice.txt',Path:fixture.Path},undefined,id);
+   await finishDesktopBatch(id,0,0,0,false);
+   await wait(noticeJob.ID);
+   await probe('result');
+   get('events-tab').click();
+   get('new-folder').click();
+   await probe('click');
+   await new Promise(resolve=>setTimeout(resolve,250));
+   if(!get('folder-dialog').open||get('events-view').hidden)throw Error('Activation disturbed the pending review');
+   get('folder-cancel').click();
+   get('transfer-panel').open=false;
+   await probe('click');
+   await until(()=>get('transfer-panel').open&&!get('tasks-view').hidden&&document.activeElement===get('tasks-tab'),'Activation did not focus Tasks');
+   if(get('task-history-label').hidden)throw Error('Activation did not show completed downloads');
+   tools.open=true;
+   check.click();
+   await until(()=>!check.checked&&status.textContent.startsWith('Off.'),'Could not turn off notifications');
+   tools.open=false;
+   get('events-tab').click();
+   const count=(await api('transfers')).length;
+   await probe('stale');
+   await new Promise(resolve=>setTimeout(resolve,300));
+   if(get('events-view').hidden||count!==(await api('transfers')).length)throw Error('Stale activation changed state');
+  }
  }catch(e){result=e.message}
  await fetch('/desktop-test-result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
 })()`)
@@ -627,6 +685,9 @@ func TestDesktopWindowSmoke(t *testing.T) {
 	close(closed)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if notifyTest && len(probe.sent) > 0 {
+		t.Fatal("duplicate notification result")
 	}
 	if p := app.loadWindowPreference(); !p.valid() {
 		t.Fatal("Desktop quit did not save a valid restore rectangle")

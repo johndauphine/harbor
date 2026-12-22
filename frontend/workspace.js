@@ -797,6 +797,56 @@ workspaceUI = (() => {
     showTab($('tasks-tab'));
     applyFilter();
   };
+  if(desktopShell){
+    const menu=$('tools-menu'),check=$('notify-batches'),status=$('notify-status');
+    $('windows-alerts').hidden=false;
+    let request=0,saving=false,timer;
+    async function notifications(change){
+      if(saving)return;
+      const revision=++request;
+      clearTimeout(timer);
+      if(change){
+        saving=true;
+        check.setAttribute('aria-disabled','true');
+        status.textContent='Saving…';
+      }
+      try{
+        const state=await api('desktop-notifications',change||{});
+        if(revision!==request)return;
+        check.checked=state.Enabled;
+        check.disabled=false;
+        if(status.textContent!==state.Message)status.textContent=state.Message;
+        if(menu.open&&state.Enabled)timer=setTimeout(()=>{if(menu.open)notifications()},1500);
+      }catch{
+        if(revision!==request)return;
+        // The response may have been lost after saving. Re-read before
+        // presenting a checked box as the current preference.
+        check.disabled=true;
+        status.textContent='Could not verify notifications. Reopen Tools to retry. Tasks is still available.';
+        if(change){
+          const warning='Could not verify the change. Check the Windows notifications setting.';
+          message(warning);
+          timer=setTimeout(()=>notifications(),500);
+        }
+      }finally{
+        if(change){saving=false;check.removeAttribute('aria-disabled')}
+      }
+    }
+    check.onclick=e=>{if(saving)e.preventDefault()};
+    check.onchange=()=>notifications({Enabled:check.checked});
+    menu.addEventListener('toggle',()=>{if(menu.open)notifications();else clearTimeout(timer)});
+    window.runtime.EventsOn?.('harbor:show-transfers',async()=>{
+      // Activation is navigation only. Never disturb a pending review.
+      if(document.querySelector('dialog[open]'))return;
+      await transfers();
+      if(document.querySelector('dialog[open]'))return;
+      closeMenus();dismiss();
+      filter=latest.some(t=>taskGroup(t)!=='history')||!latest.length?'all':'history';
+      showTab($('tasks-tab'));
+      applyFilter();
+      $('tasks-tab').focus({preventScroll:true});
+    });
+  }
   const sampleLifetime = 5000;
   let rateExpiry;
   function clearRates() {

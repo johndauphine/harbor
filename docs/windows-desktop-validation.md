@@ -17,6 +17,14 @@ Run the opt-in `TestDesktopWindowSmoke` with `HARBOR_DESKTOP_TEST=1` and `HARBOR
 
 Harbor uses the same version-checked Wails window access as Explorer drops. If that integration or the shell is unavailable, the shared Tasks panel remains the source of transfer state. The browser and `--no-browser` modes have no taskbar integration. Window-local batch summaries are transient. Restored stopped work is visible without replaying earlier completions.
 
+## Optional Windows notifications
+
+The desktop build uses a [notification-area icon](https://learn.microsoft.com/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw) scoped to the open window. Only opt-in creates an icon. Harbor checks [Windows notification state](https://learn.microsoft.com/windows/win32/api/shellapi/nf-shellapi-shqueryusernotificationstate) and requests silent delivery respecting quiet time. No activation command, registry launch path, shortcut or service is installed. Closing the window or switching off alerts invalidates the callback. Moving the ZIP does not require a repair step.
+
+Run `go test -tags desktop,production -run 'Notification|DesktopMonitor'` for settings, privacy, failed registration, quiet time, stale clicks and shutdown. For an interactive shell check set `HARBOR_DESKTOP_TEST=1`, `HARBOR_TASKBAR_TEST=1` and `HARBOR_NOTIFICATION_TEST=1` and run `TestDesktopWindowSmoke` with `-v`. This uses a temporary store and requests one silent notification for a synthetic download. It logs shell acceptance or, when Windows requests quiet, checks the in-app fallback and records the delivery gap. A rejected shell call fails the test. It posts the notification click message to the test window, including with a dialog open and again after opt-out. It does not automate Notification Center or change Windows settings.
+
+For portability, launch a local ZIP with an isolated test store that has opted in, close it, relocate the ZIP and remove the first executable from its original path. Extract again and reopen the same store. Check **Tools → Windows notifications** and open a second instance using a fresh store. Confirm only the first store is enabled. Do not use personal profiles.
+
 ## Explorer drops in development builds
 
 Harbor accepts native file objects through the [WebView2 additional objects API](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/javascript/webview#postmessagewithadditionalobjects).
