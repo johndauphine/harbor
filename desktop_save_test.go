@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -148,6 +149,64 @@ func TestDesktopDownloadReview(t *testing.T) {
 	call("pick", request, 400, nil)
 	if dialogs.draft != nil {
 		t.Fatal("selection survived a connection change")
+	}
+}
+
+func TestReviewedRangeDownloadChangedDuringTransfer(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "target.txt")
+	if err := os.WriteFile(dest, []byte("before"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	payload := make([]byte, 96<<20)
+	var edit sync.Once
+	storage := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "" {
+			edit.Do(func() {
+				if err := os.WriteFile(dest, []byte("edited while downloading"), 0600); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		w.Header().Set("ETag", "\"range-fixture\"")
+		http.ServeContent(w, r, "source.bin", time.Time{}, bytes.NewReader(payload))
+	}))
+	defer storage.Close()
+	app := journalFixture(t, filepath.Join(t.TempDir(), "profiles.db"), &journalVault{values: map[string]string{}})
+	p := journalProfile(t, app, storage)
+	dialogs := desktopDialogs{save: func(string) (string, error) { return dest, nil }}
+	ctx := context.Background()
+	request := desktopSaveRequest{ProfileID: p.ID, ConnectionIdentity: p.Identity, Bucket: "bucket", Items: []desktopSaveItem{{Key: "source.bin"}}}
+	if _, err := dialogs.chooseSave(ctx, app, request); err != nil {
+		t.Fatal(err)
+	}
+	review, err := dialogs.draft.submit(ctx, app, 0, "")
+	if err != nil || !review.NeedsOverwrite {
+		t.Fatal("missing review", err)
+	}
+	job, err := dialogs.draft.submit(ctx, app, 0, review.Confirmation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := awaitJournalTransfer(t, app, job.ID)
+	if result.Status != "failed" || !strings.Contains(result.Error, errSaveChanged.Error()) || result.Resumable || result.ResumedBytes != 0 {
+		t.Fatalf("invalid review retained a resumable download: %+v", result)
+	}
+	app.mu.Lock()
+	spec := *app.transfers[job.ID]
+	app.mu.Unlock()
+	if spec.checkpoint != nil || spec.partialPath != "" {
+		t.Fatal("stale checkpoint or partial path")
+	}
+	if data, err := os.ReadFile(dest); err != nil || string(data) != "edited while downloading" {
+		t.Fatal("destination edit was lost")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatalf("orphaned partial file: %v, %v", entries, err)
+	}
+	storage.Close()
+	if err := app.execute(ctx, spec); !errors.Is(err, errSaveChanged) {
+		t.Fatalf("retry read storage before checking destination: %v", err)
 	}
 }
 

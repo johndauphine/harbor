@@ -21,6 +21,7 @@ type saveSnapshot struct {
 }
 
 var errSaveChanged = errors.New("The destination changed. Choose where to save again")
+var errSaveOccupied = errors.New("A folder or link occupies the chosen filename")
 
 func saveRootID(root *os.Root) (saveFileID, error) {
 	dir, err := root.Open(".")
@@ -33,7 +34,10 @@ func saveRootID(root *os.Root) (saveFileID, error) {
 
 func (s saveSnapshot) checkRoot(root *os.Root) error {
 	current, err := saveRootID(root)
-	if err != nil || current != s.Root {
+	if err != nil {
+		return err
+	}
+	if current != s.Root {
 		return errSaveChanged
 	}
 	return nil
@@ -55,7 +59,7 @@ func inspectSaveTarget(root *os.Root, rootID saveFileID, name string) (saveSnaps
 		return s, err
 	}
 	if !info.Mode().IsRegular() || localLink(info) {
-		return s, errors.New("A folder or link occupies the chosen filename")
+		return s, errSaveOccupied
 	}
 	f, err := root.Open(name)
 	if err != nil {
@@ -63,7 +67,10 @@ func inspectSaveTarget(root *os.Root, rootID saveFileID, name string) (saveSnaps
 	}
 	defer f.Close()
 	actual, err := f.Stat()
-	if err != nil || !sameEntry(info, actual) {
+	if err != nil {
+		return s, err
+	}
+	if !sameEntry(info, actual) {
 		return s, errSaveChanged
 	}
 	s.Exists, s.Size, s.Modified = true, actual.Size(), actual.ModTime().UnixNano()
@@ -76,7 +83,15 @@ func (s saveSnapshot) check(root *os.Root, name string) error {
 		return err
 	}
 	got, err := inspectSaveTarget(root, s.Root, name)
-	if err != nil || got != s {
+	if errors.Is(err, errSaveOccupied) || errors.Is(err, errDirectoryConflict) {
+		return errSaveChanged
+	}
+	// A transient sharing or access failure must block publication without
+	// retiring the transfer's verified ranges.
+	if err != nil {
+		return err
+	}
+	if got != s {
 		return errSaveChanged
 	}
 	return nil

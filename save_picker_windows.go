@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"syscall"
 	"unicode/utf16"
 	"unsafe"
 
@@ -36,6 +37,16 @@ type openFileName struct {
 
 var commonDialogs = windows.NewLazySystemDLL("comdlg32.dll")
 
+// Both S_OK and S_FALSE increment the apartment's reference count. x/sys
+// returns S_FALSE as a non-nil error when this thread is already an STA.
+func initializePickerSTA() error {
+	err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED)
+	if err == syscall.Errno(1) {
+		return nil
+	}
+	return err
+}
+
 func chooseWindowsDownload(window context.Context, suggested string) (string, error) {
 	if suggested == "" {
 		return wailsruntime.OpenDirectoryDialog(window, wailsruntime.OpenDialogOptions{Title: "Choose download folder"})
@@ -52,7 +63,7 @@ func windowsSaveAs(owner uintptr, suggested, initialDir string) (string, error) 
 	// CommDlgExtendedError is thread-local. The shell also expects an STA.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil {
+	if err := initializePickerSTA(); err != nil {
 		return "", err
 	}
 	defer windows.CoUninitialize()

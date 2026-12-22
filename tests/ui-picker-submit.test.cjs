@@ -111,6 +111,7 @@ function fixtureAPI() {
   } else if(route==='desktop-save-release'){
    (fixture.closedSaves??=[]).push(request.ID);value=null;
   } else if (route === 'save-locations') {
+   if(fixture.saveLocationError)throw Error(fixture.saveLocationError);
    const folder = request.Path || '/fixture/save';
    value = {Path: folder, Home: '/fixture/save', Parent: '/fixture/save', Folders: folder === '/fixture/save' ? ['subfolder'] : []};
   } else if (route === 'desktop-upload-pick') {
@@ -387,6 +388,42 @@ test('native Save As keeps the exact approved name after Skip and submits no pat
  assert.deepEqual(fixture.downloads,[{ID:'opaque',Index:0},{ID:'opaque',Index:0},{ID:'opaque',Index:0,Confirmation:'reviewed'}]);
  assert.deepEqual(fixture.closedSaves,['opaque']);
  assert.equal(get('save-dialog').open,false);
+});
+test('failed repicks release the old destination and show the error without submitting a stale path',async()=>{
+ for(const fallback of [false,true]){
+  const {document,fixture}=await modelFixture(true),get=id=>document.getElementById(id);
+  const feedback=[];
+  get('save-error').focus=()=>feedback.push('focus');
+  get('save-error').scrollIntoView=()=>feedback.push('visible');
+  fixture.onSavePick=()=>({ID:'old',Name:'reviewed.txt',Path:'C:\\fixture'});
+  get('download').click();await settle();
+  fixture.saveLocationError='Folder is unavailable';
+  fixture.onSavePick=()=>{if(fallback)return {Unavailable:true};throw Error('Failed validation')};
+  get('save-go').click();await settle();
+  assert.deepEqual(feedback,['focus','visible']);assert.ok(get('save-error').textContent);
+  assert.equal(get('save-path').value,'');assert.ok(get('save-confirm').disabled);
+  assert.deepEqual(fixture.closedSaves,['old']);
+  get('save-form').dispatch('submit');await settle();
+  assert.equal(fixture.downloads.length,0);
+  if(fallback){
+   assert.equal(get('save-name').value,'reviewed.txt');
+   fixture.saveLocationError='';get('save-home').click();await settle();
+   assert.equal(get('save-path').value,'/fixture/save');assert.equal(get('save-confirm').disabled,false);
+  }
+ }
+});
+test('native submission errors stay visible even after reviewing a long object key',async()=>{
+ const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
+ const key='q'.repeat(180)+'.txt',feedback=[];
+ fixture.onSavePick=()=>({ID:'single',Name:'short.txt',Path:'C:\\fixture'});
+ fixture.onSaveItem=()=>{throw Error('The destination changed')};
+ get('save-error').focus=()=>feedback.push('focus');
+ get('save-error').scrollIntoView=()=>feedback.push('visible');
+ await vm.runInContext("saveDownload({Key:'"+key+"',ProfileID:profile,Bucket:bucket,ConnectionIdentity:listingContext.ConnectionIdentity})",context);
+ assert.ok(get('save-summary').textContent.includes(key));
+ get('save-confirm').click();await settle();
+ assert.ok(get('save-dialog').open);assert.deepEqual(feedback,['focus','visible']);
+ assert.match(get('save-error').textContent,/The destination changed/);
 });
 test('native cancellation and delayed picker responses never start a download or reopen a draft',async()=>{
  const {document,fixture}=await modelFixture(true),get=id=>document.getElementById(id);

@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +29,54 @@ import (
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/sys/windows"
 )
+
+func TestReviewedTargetTemporarilyLocked(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "locked.txt")
+	if err := os.WriteFile(target, []byte("retained"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := checkedDownloadDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	id, err := saveRootID(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := inspectSaveTarget(root, id, "locked.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(path, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = snapshot.check(root, "locked.txt")
+	windows.CloseHandle(handle)
+	if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, errSaveChanged) {
+		t.Fatalf("wanted a retryable sharing violation, got %v", err)
+	}
+	if err := snapshot.check(root, "locked.txt"); err != nil {
+		t.Fatalf("unchanged target not available after unlock: %v", err)
+	}
+}
+
+func TestPickerReusesSTA(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	for range 2 {
+		if err := initializePickerSTA(); err != nil {
+			t.Fatal(err)
+		}
+		defer windows.CoUninitialize()
+	}
+}
 
 // This opt-in test opens a real WebView2 window and exercises the embedded
 // frontend and private API together, without accessing real profiles or S3.

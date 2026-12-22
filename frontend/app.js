@@ -605,9 +605,17 @@ function setSaveMode(native,hint){
 function releaseSave(draft){
  if(draft?.ID)api('desktop-save-release',{ID:draft.ID}).catch(()=>{});
 }
+function clearWindowsSave(){
+ releaseSave(saveDraft);saveDraft=null;
+ $('save-path').value='';describeDownload();
+}
+function showSaveError(){
+ $('save-error').focus?.();
+ $('save-error').scrollIntoView?.({block:'nearest'});
+}
 function updateSaveControls(){
  $('save-name').disabled=savingDownload;
- $('save-confirm').disabled=savingDownload||saveFolderPending||(windowsSave&&!saveDraft);
+ $('save-confirm').disabled=savingDownload||saveFolderPending||(windowsSave?!saveDraft:!$('save-path').value);
  $('save-cancel').disabled=savingDownload&&(saveStop||!saveTransfer||saveTransfer.length<=1);
  $('save-cancel').textContent=savingDownload&&saveTransfer?.length>1?(saveStop?'Stopping…':'Stop adding downloads'):'Cancel';
  if(!savingDownload)$('save-progress').textContent='';
@@ -660,21 +668,30 @@ async function pickWindowsSave(){
    return;
   }
   if(result.Unavailable){
-   releaseSave(saveDraft);saveDraft=null;
+   const rename=saveDraft?.Name;
    setSaveMode(false,large?'Use Harbor’s chooser for this large selection.':'Windows picker unavailable. Choose a folder below.');
-   describeDownload();saveFolderPending=false;
-   await loadSaveFolder();return;
+   clearWindowsSave();
+   if(rename)$('save-name').value=rename;
+   saveFolderPending=false;
+   await loadSaveFolder();
+   if(active()&&!saveFolderPending){
+    if($('save-error').textContent)showSaveError();else $('save-path').focus?.();
+   }
+   return;
   }
   if(!result.ID||!result.Path)throw Error('Choose the destination again.');
   saveDraft={...result,batch:!result.Name,indices:new Map(items.map((t,i)=>[t,i]))};
   $('save-path').value=result.Path;describeDownload();
   focus='save-summary';
  }catch(error){
-  if(active())$('save-error').textContent=error.message;
+  if(active()){
+   clearWindowsSave();
+   $('save-error').textContent=error.message+' Choose the destination again.';
+  }
  }finally{
   if(active()&&windowsSave){
    saveFolderPending=false;updateSaveControls();
-   $(focus).focus?.();
+   if($('save-error').textContent)showSaveError();else $(focus).focus?.();
   }
  }
 }
@@ -696,7 +713,7 @@ $('save-cancel').onclick=()=>{if(savingDownload)stopAddingDownloads();else close
 $('save-dialog').oncancel=e=>{e.preventDefault();if(savingDownload)stopAddingDownloads();else closeSaveDownload()};
 $('save-form').onsubmit=async e=>{
  e.preventDefault();if(savingDownload||saveFolderPending||!saveTransfer?.length||!$('save-dialog').open)return;
- if(windowsSave&&!saveDraft)return;
+ if(windowsSave?!saveDraft:!$('save-path').value)return;
  const batch=saveTransfer.length>1||!!saveDraft?.batch,directory=$('save-path').value;
  const names=saveTransfer.map(t=>t.Relative||(batch?t.Key.split('/').pop():$('save-name').value));
  if(new Set(names).size!==names.length){$('save-error').textContent='Some selected files have the same filename. Download those separately to choose different names.';return}
@@ -730,7 +747,10 @@ $('save-form').onsubmit=async e=>{
  message(queued+' download'+(queued===1?'':'s')+' queued'+(folders?' · '+folders+' folders prepared':'')+(errors.length?' · '+errors.join(' · '):''));await transfers();
  }finally{
   savingDownload=false;updateSaveControls();
-  if($('save-dialog').open)$(windowsSave?'save-go':$('save-name-label').hidden?'save-path':'save-name').focus?.();
+  if($('save-dialog').open){
+   if(windowsSave&&errors.length)showSaveError();
+   else $(windowsSave?'save-go':$('save-name-label').hidden?'save-path':'save-name').focus?.();
+  }
  }
 };
 
