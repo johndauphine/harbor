@@ -67,8 +67,16 @@ func TestDesktopNotificationPreferences(t *testing.T) {
 	post(h, desktop, origin, on, 200)
 	n.save = func(bool) error { return errors.New("private store path") }
 	state := post(h, desktop, origin, off, 200)
-	if state.Enabled || !strings.Contains(state.Message, "session") || strings.Contains(state.Message, "private") {
+	if state.Enabled || !state.Unsaved || !strings.Contains(state.Message, "session") || strings.Contains(state.Message, "private") {
 		t.Fatalf("failed opt-out %+v", state)
+	}
+	if !one.desktopNotificationSettings().current.Load().enabled || !post(h, desktop, origin, "{}", 200).Unsaved {
+		t.Fatal("lost distinction between current and saved preference")
+	}
+	n.save = save
+	state = post(h, desktop, origin, off, 200)
+	if state.Enabled || state.Unsaved || one.desktopNotificationSettings().current.Load().enabled {
+		t.Fatal("could not retry saving off")
 	}
 	n.closed.Store(true)
 	post(h, desktop, origin, on, 503)

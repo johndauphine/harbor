@@ -64,7 +64,7 @@ func taskbarMessage(hwnd, msg, w, l, subclass, ref uintptr) uintptr {
 		b := item.(*taskbarButton)
 		switch msg {
 		case b.created:
-			b.generation.Add(1)
+			b.recreated()
 		case 0x0082: // WM_NCDESTROY
 			if n := b.notifications; n != nil {
 				n.settings.closed.Store(true)
@@ -80,6 +80,15 @@ func taskbarMessage(hwnd, msg, w, l, subclass, ref uintptr) uintptr {
 	}
 	result, _, _ := nextSubclass.Call(hwnd, msg, w, l)
 	return result
+}
+
+func (b *taskbarButton) recreated() {
+	b.generation.Add(1)
+	// Retire the old callback on this very message. The monitor can take
+	// another 200 ms to register the new icon.
+	if b.notifications != nil {
+		b.notifications.remove()
+	}
 }
 
 // The worker samples Go state even when the WebView is minimized or paused.

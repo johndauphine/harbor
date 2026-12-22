@@ -118,15 +118,22 @@ func (n *notificationIcon) update(b *taskbarButton, reports []batchSummary) {
 			return
 		}
 		n.apply(b.hwnd, p, changed, reports)
-	}) && p.enabled {
-		p.state.Store(noticeUnavailable)
+	}) {
+		if p.enabled {
+			p.state.Store(noticeUnavailable)
+		} else {
+			n.settings.iconWarning.Store(true)
+		}
 	}
 }
 
 func (n *notificationIcon) remove() {
-	if n.active != nil {
+	if n.active != nil || n.settings.iconWarning.Load() && n.data.id != 0 {
 		n.active = nil
-		n.shell(iconDelete, &n.data)
+		// Invalidate first. Retry a transient shell failure once now and
+		// again on the next preference or lifecycle change.
+		ok := n.shell(iconDelete, &n.data) || n.shell(iconDelete, &n.data)
+		n.settings.iconWarning.Store(!ok)
 	}
 }
 
@@ -158,11 +165,12 @@ func (n *notificationIcon) register(hwnd uintptr) bool {
 		return false
 	}
 	d.version = 4 // NOTIFYICON_VERSION_4
+	n.data = d
 	if !n.shell(iconVersion, &d) {
-		n.shell(iconDelete, &d)
+		n.settings.iconWarning.Store(true)
+		n.remove()
 		return false
 	}
-	n.data = d
 	return true
 }
 
@@ -189,6 +197,7 @@ func (n *notificationIcon) apply(hwnd uintptr, p *notificationPreference, change
 	if n.active != p {
 		return
 	}
+	failed := false
 	for _, r := range reports {
 		allowed, ok := n.accepts()
 		if !ok {
@@ -196,7 +205,9 @@ func (n *notificationIcon) apply(hwnd uintptr, p *notificationPreference, change
 			return
 		}
 		if !allowed {
-			p.state.Store(noticeQuiet)
+			if !failed {
+				p.state.Store(noticeQuiet)
+			}
 			return
 		}
 		title, body := notificationText(r)
@@ -212,9 +223,12 @@ func (n *notificationIcon) apply(hwnd uintptr, p *notificationPreference, change
 		}
 		if !n.shell(iconModify, &d) {
 			p.state.Store(noticeUnavailable)
-			return
+			failed = true
+			continue
 		}
-		p.state.Store(noticeReady)
+		if !failed {
+			p.state.Store(noticeReady)
+		}
 	}
 }
 

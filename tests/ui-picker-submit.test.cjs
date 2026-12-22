@@ -103,6 +103,10 @@ function fixtureAPI() {
    (fixture.info ??= []).push(request);
    value = fixture.onInfo ? await fixture.onInfo(request) : {Rows:[[request.Kind,'example value']]};
   }
+  else if(route==='desktop-notifications'){
+   (fixture.notificationRequests??=[]).push(request);
+   value=await fixture.onNotifications(request);
+  }
   else if (route === 'desktop-batch') {
    (fixture.batches??=[]).push(request);
    value=fixture.onBatch?await fixture.onBatch(request):request.ID?'':'review-'+fixture.batches.length;
@@ -297,6 +301,30 @@ test('only the Windows desktop shell uses native dialogs and shared fallback sta
  const shell=fs.readdirSync(path.join(__dirname,'..')).filter(n=>n.endsWith('.go')&&!n.endsWith('_test.go')&&!n.endsWith('_windows.go')).map(n=>fs.readFileSync(path.join(__dirname,'..',n),'utf8')).join('\n');
  assert.doesNotMatch(shell,/\b(?:OpenDirectoryDialog|OpenMultipleFilesDialog|OpenFileDialog|SaveFileDialog|MessageDialog|MessageBox)\s*\(/);
  for(const id of ['local','upload','save','folder','question'])assert.ok(markup.includes('<dialog id="'+id+'-dialog" aria-labelledby='));
+});
+
+test('a failed opt-out warns even after Tools closes and can save Off without enabling again',async()=>{
+ const {fixture,document,context}=await modelFixture(true),get=id=>document.getElementById(id);
+ const check=get('notify-batches'),retry=get('notify-retry'),menu=get('tools-menu');
+ for(const item of [check,retry])item.removeAttribute=key=>delete item.attributes[key];
+ vm.runInContext('initNotificationSettings()',context);
+ let release;
+ fixture.onNotifications=()=>new Promise(resolve=>release=resolve);
+ menu.open=true;menu.dispatch('toggle');
+ release({Enabled:true,Message:'On'});await settle();
+ check.checked=false;
+ const pending=check.onchange();
+ menu.open=false;menu.dispatch('toggle');
+ release({Enabled:false,Unsaved:true,Message:'Off for now'});await pending;
+ assert.match(get('message').textContent,/off for this session.*Retry saving Off/);
+ assert.equal(check.checked,false);assert.equal(retry.hidden,false);
+ fixture.onNotifications=async()=>({Enabled:false,Unsaved:true,Message:'Off for now'});
+ menu.open=true;menu.dispatch('toggle');await settle();
+ fixture.onNotifications=async()=>({Enabled:false,Unsaved:false,Message:'Off'});
+ await retry.onclick();
+ assert.deepEqual(fixture.notificationRequests,[{},{Enabled:false},{},{Enabled:false}]);
+ assert.equal(check.checked,false);assert.equal(retry.hidden,true);
+ assert.doesNotMatch(get('message').textContent,/Retry saving Off/);
 });
 
 test('default-submit model activates before an async click handler finishes', async () => {
@@ -998,6 +1026,41 @@ async function exerciseTaskUpdates(document, fixture, check) {
  const speed = () => document.querySelector('.transfer-speed').textContent;
  const total = document.getElementById('total-speed');
  const task = {ID:'speed',Key:'sample.txt',Bucket:'other',Direction:'upload',Status:'running',Total:10000,Done:0};
+ const recent={...task,ID:'held',Direction:'download'};
+ fixture.tasks=[recent];await transfers();
+ let finishPoll;
+ fixture.onTransfers=()=>new Promise(resolve=>finishPoll=resolve);
+ const pendingPoll=transfers();
+ await delay(5);
+ fixture.onTransfers=null;
+ recent.Status='completed';
+ document.getElementById('events-tab').click();
+ await workspaceUI.focusTransfers();
+ finishPoll();await pendingPoll;
+ check(!document.getElementById('task-history-label').hidden&&!document.querySelector('.transfer-row').hidden,'Notification shows completed history across an older pending poll');
+ fixture.tasks=[];await transfers();
+ const fetchTasks=window.fetch;
+ let oldReply;
+ window.fetch=(url,options)=>{
+  if(url!=='/api/transfers')return fetchTasks(url,options);
+  window.fetch=fetchTasks;
+  return new Promise(resolve=>oldReply=()=>resolve({ok:true,json:async()=>[{...recent,Status:'running'}]}));
+ };
+ const beforeClick=transfers();
+ fixture.tasks=[recent];
+ await workspaceUI.focusTransfers();
+ oldReply();await beforeClick;await transfers();
+ check(!document.getElementById('task-history-label').hidden&&!document.querySelector('.transfer-row').hidden,'A stale running snapshot cannot override a newer completion');
+ let finishClick;
+ fixture.onTransfers=()=>new Promise(resolve=>finishClick=resolve);
+ const late=workspaceUI.focusTransfers();
+ check(document.activeElement===document.getElementById('tasks-tab'),'Notification focuses Tasks immediately');
+ await delay(5);
+ document.getElementById('events-tab').click();
+ finishClick();await late;fixture.onTransfers=null;
+ check(!document.getElementById('events-view').hidden,'A late notification result respects a newer tab change');
+ document.getElementById('tasks-tab').click();
+ document.querySelector('#task-filters [data-filter=all]').click();
  fixture.tasks = [task]; await transfers();
  async function progress() {
   await delay(500); task.Done += 1024; await transfers();

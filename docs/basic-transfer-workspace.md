@@ -44,6 +44,8 @@ Once sizes are known, Harbor combines bytes across active batches, including fil
 
 Choose **Tools → Windows notifications** to enable alerts for the current Harbor Desktop store. This is off by default. An enabled window has a notification-area icon while it is running. A different `--db` store has its own preference. The browser edition has no notification setting.
 
+Turning notifications off takes effect immediately. If saving that choice fails, the status bar warns that the change only applies to this session. Use **Tools → Retry saving Off** before restarting. The retry keeps notifications disabled.
+
 Harbor sends one silent summary when a reviewed batch finishes or needs attention. Counts cover completed, failed, stopped, cancelled and skipped files, plus folder entries. Stopping while adding items is reported separately. Resuming a stopped batch does not repeat its alert. Retrying a failed or cancelled transfer is a new attempt. Opening a temporary copy, reloading the page and reopening Harbor do not replay history.
 
 Select an alert or its icon to return to **Tasks**, or to transfer history if only finished work remains. A pending dialog keeps control. Activation cannot open a file or queue work. Alerts contain no file paths, account names, object keys or credentials. Windows can group or suppress alerts, and the Tools menu reports shell failures. Use **Tasks** and **View → Transfer history** to check the results. Nothing runs in the background after Harbor closes.

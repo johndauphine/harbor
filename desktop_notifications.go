@@ -14,10 +14,11 @@ import (
 // callbacks on every change, even a rapid off/on cycle. Never hold a store
 // lock during a Windows call or wait for the UI thread during shutdown.
 type desktopNotifications struct {
-	change  sync.Mutex
-	current atomic.Pointer[notificationPreference]
-	save    func(bool) error
-	closed  atomic.Bool
+	change      sync.Mutex
+	current     atomic.Pointer[notificationPreference]
+	save        func(bool) error
+	closed      atomic.Bool
+	iconWarning atomic.Bool
 }
 
 type notificationPreference struct {
@@ -35,6 +36,7 @@ const (
 
 type notificationStatus struct {
 	Enabled bool
+	Unsaved bool
 	Message string
 }
 
@@ -42,7 +44,8 @@ func (p *notificationPreference) status() notificationStatus {
 	status := notificationStatus{Enabled: p.enabled}
 	switch p.state.Load() {
 	case noticeUnsaved:
-		status.Message = "Off for this session. Could not save this change. Check again after restarting."
+		status.Unsaved = true
+		status.Message = "Off for this session. Could not save the change. Alerts may return on restart."
 	case noticeUnavailable:
 		status.Message = "Windows notifications unavailable. Check Tasks or turn notifications off and on to retry."
 	case noticeQuiet:
@@ -117,7 +120,11 @@ func (n *desktopNotifications) serve(w http.ResponseWriter, r *http.Request) {
 		n.current.Store(next)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(n.current.Load().status())
+	status := n.current.Load().status()
+	if n.iconWarning.Load() {
+		status.Message += " Windows could not remove an inactive icon. It may remain until you close Harbor."
+	}
+	_ = json.NewEncoder(w).Encode(status)
 }
 
 // Only fixed strings and aggregate counts cross the Windows boundary. In

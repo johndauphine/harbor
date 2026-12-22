@@ -61,6 +61,11 @@ func TestNotificationIconLifecycle(t *testing.T) {
 		t.Fatalf("unexpected notices %+v", delivered)
 	}
 	old := n.data
+	button := &taskbarButton{notifications: n}
+	button.recreated()
+	if n.click(0, uintptr(old.callback), uintptr(old.id)<<16|balloonClick) || n.active != nil {
+		t.Fatal("accepted stale callback before the next monitor sample")
+	}
 	n.apply(0, p, true, nil) // Explorer recreation
 	if len(delivered) != 2 || n.data.id == old.id || n.click(0, uintptr(old.callback), uintptr(old.id)<<16|balloonClick) {
 		t.Fatal("stale activation or replay")
@@ -110,6 +115,43 @@ func TestNotificationUnavailableShell(t *testing.T) {
 	n.update(&taskbarButton{}, []batchSummary{{Completed: 1}})
 	if !strings.Contains(p.status().Message, "unavailable") {
 		t.Fatal("missing shell was not reported")
+	}
+}
+
+func TestNotificationIconDeleteRetry(t *testing.T) {
+	p := &notificationPreference{enabled: true}
+	n := &notificationIcon{settings: &desktopNotifications{}, active: p, data: shellIconData{id: 31}}
+	n.settings.current.Store(p)
+	deletes := 0
+	n.shell = func(command uintptr, d *shellIconData) bool {
+		if command != iconDelete || n.active != nil || d.id != 31 {
+			t.Fatal("wrong icon or callback still enabled")
+		}
+		deletes++
+		return deletes >= 3
+	}
+	n.remove()
+	if !n.settings.iconWarning.Load() || n.active != nil || deletes != 2 {
+		t.Fatal("missing inactive-icon warning")
+	}
+	n.remove()
+	if n.settings.iconWarning.Load() || deletes != 3 {
+		t.Fatal("inactive icon cleanup not retried")
+	}
+}
+
+func TestNotificationDeliveryFailureIsLocalToOneBatch(t *testing.T) {
+	p := &notificationPreference{enabled: true}
+	n := &notificationIcon{settings: &desktopNotifications{}, active: p, accepts: func() (bool, bool) { return true, true }}
+	n.settings.current.Store(p)
+	var sent []string
+	n.shell = func(command uintptr, d *shellIconData) bool {
+		sent = append(sent, windows.UTF16ToString(d.info[:]))
+		return len(sent) > 1
+	}
+	n.apply(0, p, false, []batchSummary{{Completed: 2}, {Cancelled: 1}})
+	if len(sent) != 2 || sent[0] != "2 completed" || sent[1] != "1 cancelled" || p.state.Load() != noticeUnavailable {
+		t.Fatalf("lost an independent summary or the delivery warning: %v %+v", sent, p.status())
 	}
 }
 
