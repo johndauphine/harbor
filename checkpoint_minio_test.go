@@ -93,7 +93,7 @@ func TestMinIOCheckpointProcessRecovery(t *testing.T) {
 							t.Fatal(err)
 						}
 					} else {
-						if err := worker.cmd.Process.Signal(os.Interrupt); err != nil {
+						if err := worker.interrupt(); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -124,7 +124,7 @@ func TestMinIOCheckpointProcessRecovery(t *testing.T) {
 					assertNoMinIOPartials(t, f.root)
 				}
 				f.assertNoMultipart()
-				if err := worker.cmd.Process.Signal(os.Interrupt); err != nil {
+				if err := worker.interrupt(); err != nil {
 					t.Fatal(err)
 				}
 				if err := worker.cmd.Wait(); err != nil {

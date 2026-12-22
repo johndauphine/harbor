@@ -97,7 +97,7 @@ function Set-TestDialog([string]$value){
  [void](Wait-Harbor 'close picker' { !(Get-FixtureDialog) })
 }
 
-Add-Type -TypeDefinition @"
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class FixtureDrag {
@@ -108,6 +108,12 @@ public static class FixtureDrag {
  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(long xy);
  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr child,int flag);
+ [DllImport("user32.dll")] public static extern bool GetCursorPos(out System.Drawing.Point pt);
+ [DllImport("user32.dll")] public static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
+ public static bool At(int x,int y,IntPtr expected) {
+    System.Drawing.Point p;
+    return GetCursorPos(out p) && p.X==x && p.Y==y && Hit(x,y,expected);
+ }
  [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
  public static bool Hit(int x,int y,IntPtr expected) {
     return GetAncestor(WindowFromPoint(((long)y << 32) | (uint)x),2)==expected;
@@ -122,6 +128,7 @@ function Invoke-FixtureDrag($view){
  try {
   $w=[FixtureDrag]::GetSystemMetrics(0)
   $h=[FixtureDrag]::GetSystemMetrics(1)
+  Write-Host "Positioning fixture windows on ${w}x${h} desktop"
   [void][FixtureDrag]::ShowWindow($targetWin,9)
   [void][FixtureDrag]::SetWindowPos($targetWin,[intptr]::Zero,[math]::Max(0,$w-1900),0,[math]::Min(1900,$w),[math]::Min(1220,$h-48),64)
   [void][FixtureDrag]::ShowWindow($sourceWin,9)
@@ -145,7 +152,7 @@ function Invoke-FixtureDrag($view){
     ![FixtureDrag]::Hit($sx,$sy,$sourceWin) -or ![FixtureDrag]::Hit($tx,$ty,$targetWin)){throw "Test windows unavailable $sx $sy to $tx $ty"}
   if(![FixtureDrag]::SetCursorPos($sx,$sy)){throw 'Interactive desktop unavailable'}
   Start-Sleep -Milliseconds 150
-  if ($view.Document.Folder.Self.Path -ine $source -or ![FixtureDrag]::Hit($sx,$sy,$sourceWin)){throw 'Lost Explorer source'}
+  if ($view.Document.Folder.Self.Path -ine $source -or ![FixtureDrag]::At($sx,$sy,$sourceWin)){throw 'Lost Explorer source'}
   [FixtureDrag]::mouse_event(2,0,0,0,[uintptr]::Zero)
   try{
     Start-Sleep -Milliseconds 150
@@ -154,7 +161,16 @@ function Invoke-FixtureDrag($view){
       Start-Sleep -Milliseconds 20
     }
     Start-Sleep -Milliseconds 600
-  } finally {[FixtureDrag]::mouse_event(4,0,0,0,[uintptr]::Zero)}
+  } finally {
+    $safe = !$app.HasExited -and [FixtureDrag]::At($tx,$ty,$targetWin)
+    if (!$safe) {
+      [FixtureDrag]::keybd_event(27,0,0,[uintptr]::Zero)
+      [FixtureDrag]::keybd_event(27,0,2,[uintptr]::Zero)
+      Start-Sleep -Milliseconds 200
+    }
+    [FixtureDrag]::mouse_event(4,0,0,0,[uintptr]::Zero)
+  }
+  if (!$safe) { throw 'Lost Harbor drop target' }
  } finally { [void][FixtureDrag]::SetWindowPos($sourceWin,[intptr](-2),0,0,0,0,19)
   [void][FixtureDrag]::SetThreadDpiAwarenessContext($prev) }
 }
@@ -197,6 +213,7 @@ Confirm-Review 'Picked' 5
 $shell = New-Object -ComObject Shell.Application
 $source = Join-Path $Folder 'Dropped'
 $prior = @($shell.Windows() | ForEach-Object { $_.HWND })
+Write-Host 'Opening synthetic Dropped folder in Explorer'
 $shell.Explore($source)
 $view = Wait-Harbor 'fixture Explorer window' {
     foreach ($candidate in @($shell.Windows())) {

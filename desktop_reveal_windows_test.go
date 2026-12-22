@@ -31,37 +31,76 @@ func TestExplorerNormalizesCaseWithoutOpening(t *testing.T) {
 		"parent":   filepath.Join(filepath.Dir(dir), "saved", filepath.Base(path)),
 		"filename": filepath.Join(dir, strings.ToUpper(filepath.Base(path))),
 	}
-	// Runner and user profiles can use the short form of a parent
-	// directory even when the saved filename itself uses the long form.
+	t.Run("short-parent", func(t *testing.T) {
+		short := shortExplorerFolder(t, dir)
+		checkExplorerVariant(t, task, filepath.Join(short, filepath.Base(path)))
+	})
+	for name, variant := range variants {
+		t.Run(name, func(t *testing.T) {
+			checkExplorerVariant(t, task, variant)
+		})
+	}
+}
+
+func checkExplorerVariant(t *testing.T, task Transfer, variant string) {
+	t.Helper()
+	if _, err := os.Stat(variant); os.IsNotExist(err) {
+		t.Skip("alternate case is a separate name in this directory")
+	}
+	task.SavedPath, task.destination = variant, &downloadTarget{Path: variant}
+	called := false
+	err := revealSavedFile(task, func(checked string) error {
+		return withExplorerItem(checked, func(_ unsafe.Pointer) error { called = true; return nil })
+	})
+	if err != nil || !called {
+		t.Fatalf("expected one verified Shell item: %v", err)
+	}
+}
+
+func shortExplorerFolder(t *testing.T, dir string) string {
+	t.Helper()
 	buf := make([]uint16, 32768)
 	ptr, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	n, err := windows.GetShortPathName(ptr, &buf[0], uint32(len(buf)))
-	if err == nil && n > 0 && n < uint32(len(buf)) {
-		if short := windows.UTF16ToString(buf[:n]); !strings.EqualFold(short, dir) {
-			variants["short-parent"] = filepath.Join(short, filepath.Base(path))
-		}
+	if err != nil {
+		t.Skipf("short names unavailable: %v", err)
 	}
-	for name, variant := range variants {
-		t.Run(name, func(t *testing.T) {
-			if _, err := os.Stat(variant); os.IsNotExist(err) {
-				t.Skip("alternate case is a separate name in this directory")
-			}
-			copy := task
-			copy.SavedPath, copy.destination = variant, &downloadTarget{Path: variant}
-			called := false
-			err := revealSavedFile(copy, func(checked string) error {
-				return withExplorerItem(checked, func(_ unsafe.Pointer) error {
-					called = true
-					return nil
-				})
-			})
-			if err != nil || !called {
-				t.Fatalf("expected one verified Shell item: %v", err)
-			}
-		})
+	if n == 0 || n >= uint32(len(buf)) {
+		t.Fatalf("invalid short name length: %d", n)
+	}
+	short := windows.UTF16ToString(buf[:n])
+	if strings.EqualFold(short, dir) {
+		t.Skip("no distinct 8.3 alias on this volume")
+	}
+	return short
+}
+
+func TestExplorerRejectsUnsafeExpandedFolder(t *testing.T) {
+	_, task := savedHistoryFixture(t)
+	original := filepath.Dir(task.SavedPath)
+	dir := filepath.Join(filepath.Dir(original), "Long folder.{fixture}")
+	if err := os.Rename(original, dir); err != nil {
+		t.Fatal(err)
+	}
+	short := shortExplorerFolder(t, dir)
+	if strings.EqualFold(filepath.Base(short), filepath.Base(dir)) {
+		t.Skip("the renamed folder has no short alias")
+	}
+	if !safeExplorerParts([]string{filepath.Base(short)}) || safeExplorerParts([]string{filepath.Base(dir)}) {
+		t.Fatal("expected a safe alias and unsafe expansion")
+	}
+	name := filepath.Base(task.SavedPath)
+	task.SavedPath = filepath.Join(short, name)
+	task.destination = &downloadTarget{Path: task.SavedPath}
+	if !sameTestDownload(task.SavedPath, filepath.Join(dir, name)) || !task.canReveal() {
+		t.Fatal("alias no longer addresses the saved download")
+	}
+	err := revealSavedFile(task, func(string) error { t.Fatal("unsafe expansion reached the Shell"); return nil })
+	if !errors.Is(err, errRevealChanged) {
+		t.Fatalf("expected unsafe expansion rejection: %v", err)
 	}
 }
 
@@ -136,10 +175,20 @@ func TestExplorerChecksDestination(t *testing.T) {
 	reject(task) // Same file, new parent.
 	require(os.Remove(path))
 	require(os.Remove(parent))
-	if err := os.Symlink(parent+".old", parent); err == nil {
-		reject(task)
-		require(os.Remove(parent))
-	}
+	t.Run("symlink", func(t *testing.T) {
+		if err := os.Symlink(parent+".old", parent); err != nil {
+			t.Skipf("directory symlink unavailable: %v", err)
+		}
+		defer func() {
+			if err := os.Remove(parent); err != nil {
+				t.Error(err)
+			}
+		}()
+		err := revealSavedFile(task, func(string) error { t.Fatal("symlink reached the Shell"); return nil })
+		if !errors.Is(err, errRevealChanged) {
+			t.Fatalf("expected symlink rejection: %v", err)
+		}
+	})
 	require(os.Rename(parent+".old", parent))
 	require(os.WriteFile(path, []byte("edited"), 0600))
 	reject(task)

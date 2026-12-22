@@ -523,35 +523,46 @@ func TestDesktopWindowSmoke(t *testing.T) {
   await until(()=>!picker.disabled,'CA error did not return');
   if(field.value!=='manual.pem'||document.activeElement!==get('ca-error')||!get('ca-error').textContent.includes('manually'))throw Error('No manual CA fallback');
   get('close').click();
-  document.getElementById('upload').click();
-  const menu=document.getElementById('action-menu');
-  if(menu.hidden||menu.children.length!==2)throw Error('Missing upload choices');
-  menu.children[0].click();
-  await until(()=>get('local-items').children.length===11,'File chooser did not list files');
-  if(!get('local-help').textContent.includes('Windows picker unavailable'))throw Error('Missing picker fallback notice');
-  get('local-items').children[1].children[0].click();
-  get('local-items').children[3].children[0].click();
-  get('local-add').click();
-  await until(()=>get('upload-rows').children.length===2,'Files did not appear for review');
-  get('upload-add-folder').click();
-  await until(()=>document.activeElement===get('upload-error'),'Picker error did not receive focus');
-  const errorBounds=get('upload-error').getBoundingClientRect();
-  if(document.elementFromPoint(errorBounds.left+4,errorBounds.top+4)!==get('upload-error'))throw Error('Picker error is hidden');
-  get('upload-add-folder').click();
-  await until(()=>!uploadCollecting,'Cancelled picker remained busy');
-  if(document.activeElement!==get('upload-add-folder')||get('upload-error').textContent||get('upload-rows').children.length!==2)throw Error('Picker cancellation lost focus or changed the draft');
-  get('upload-cancel').click();
-  if((await api('transfers')).length!==0)throw Error('Cancel queued uploads');
-  get('upload').click();
-  menu.children[1].click();
-  await until(()=>get('upload-rows').children.length===11,'Desktop result did not populate the review');
-  if(get('local-dialog').open||document.activeElement!==get('upload-review'))throw Error('Wrong focus after desktop selection');
-  if((await api('transfers')).length!==0)throw Error('Folder selected without review');
-  if(!document.getElementById('upload-form').checkValidity())throw Error('Upload form is invalid after folder selection');
-  const uploadButton=document.getElementById('upload-confirm');
-  const bounds=uploadButton.getBoundingClientRect();
-  if(document.elementFromPoint(bounds.x+bounds.width/2,bounds.y+bounds.height/2)!==uploadButton)throw Error('Upload button is covered by another element');
-  uploadButton.click();
+  const menu=get('action-menu');
+  async function unavailableFilePicker(){
+   document.getElementById('upload').click();
+   if(menu.hidden||menu.children.length!==2)throw Error('Missing upload choices');
+   menu.children[0].click();
+   await until(()=>get('local-items').children.length===11,'File chooser did not list files');
+   if(!get('local-help').textContent.includes('Windows picker unavailable'))throw Error('Missing picker fallback notice');
+   get('local-items').children[1].children[0].click();
+   get('local-items').children[3].children[0].click();
+   get('local-add').click();
+   await until(()=>get('upload-rows').children.length===2,'Files did not appear for review');
+   if(get('local-dialog').open||(await api('transfers')).length)throw Error('Fallback selection submitted the draft');
+  }
+  async function invalidAndCancelledFolder(){
+   get('upload-add-folder').click();
+   await until(()=>document.activeElement===get('upload-error'),'Picker error did not receive focus');
+   const errorBounds=get('upload-error').getBoundingClientRect();
+   if(document.elementFromPoint(errorBounds.left+4,errorBounds.top+4)!==get('upload-error'))throw Error('Picker error is hidden');
+   get('upload-add-folder').click();
+   await until(()=>!uploadCollecting,'Cancelled picker remained busy');
+   if(document.activeElement!==get('upload-add-folder')||get('upload-error').textContent||get('upload-rows').children.length!==2)throw Error('Picker cancellation lost focus or changed the draft');
+   get('upload-cancel').click();
+   if((await api('transfers')).length!==0)throw Error('Cancel queued uploads');
+   if(get('local-dialog').open)throw Error('Cancel opened the fallback chooser');
+  }
+  async function nativeFolderResult(){
+   get('upload').click();
+   menu.children[1].click();
+   await until(()=>get('upload-rows').children.length===11,'Desktop result did not populate the review');
+   if(get('local-dialog').open||document.activeElement!==get('upload-review'))throw Error('Wrong focus after desktop selection');
+   if((await api('transfers')).length!==0)throw Error('Folder selected without review');
+   if(!document.getElementById('upload-form').checkValidity())throw Error('Upload form is invalid after folder selection');
+   const uploadButton=document.getElementById('upload-confirm');
+   const bounds=uploadButton.getBoundingClientRect();
+   if(document.elementFromPoint(bounds.x+bounds.width/2,bounds.y+bounds.height/2)!==uploadButton)throw Error('Upload button is covered by another element');
+   uploadButton.click();
+  }
+  await unavailableFilePicker();
+  await invalidAndCancelledFolder();
+  await nativeFolderResult();
   let uploads;
   for(let i=0;i<100;i++){
    uploads=(await api('transfers')).filter(t=>t.Direction==='upload');

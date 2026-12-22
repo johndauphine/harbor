@@ -3,10 +3,13 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +29,9 @@ func TestPackagedWindowsRoundTrip(t *testing.T) {
 	exe := os.Getenv("HARBOR_ACCEPTANCE_EXE")
 	if exe == "" {
 		t.Skip("requires a desktop ZIP and interactive Windows session")
+	}
+	if !t.Run("browser-server", func(t *testing.T) { checkPackagedBrowser(t, exe) }) {
+		return
 	}
 	f := newMinIOResilience(t)
 	work := filepath.Join(f.root, "roundtrip")
@@ -154,4 +160,72 @@ func TestPackagedWindowsRoundTrip(t *testing.T) {
 		t.Fatalf("expected one upload and download per file, found %d jobs", len(jobs))
 	}
 	t.Logf("ZIP_VERIFIED windows/%s files=%d markers=%d unique_completed_tasks=%d all_SHA256_match=true", runtime.GOARCH, len(hashes), len(sizes)-len(hashes), len(jobs))
+}
+
+// Check the actual desktop executable's browser mode using a fresh database.
+// Keep its per-process session URL in memory and off the console.
+func checkPackagedBrowser(t *testing.T, exe string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "--no-browser", "--db", filepath.Join(t.TempDir(), "browser.db"))
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		_ = cmd.Wait()
+	}()
+	var base, token string
+	lines := bufio.NewScanner(out)
+	for lines.Scan() {
+		if address, found := strings.CutPrefix(lines.Text(), "Open "); found {
+			u, err := url.Parse(address)
+			if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || len(u.Fragment) != 64 {
+				t.Fatal("invalid loopback session")
+			}
+			base, token = "http://"+u.Host, u.Fragment
+			break
+		}
+	}
+	if base == "" {
+		t.Fatal("desktop --no-browser did not start")
+	}
+	client := &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
+	for _, probe := range []struct {
+		route, origin string
+		auth          bool
+		want          int
+	}{
+		{"transfers", base, true, 200},
+		{"desktop-reveal", base, false, 401},
+		{"desktop-reveal", "https://other.invalid", true, 403},
+		{"desktop-reveal", base, true, 404},
+		{"desktop-upload-pick", base, true, 404},
+		{"desktop-upload-drop", base, true, 404},
+		{"desktop-save-pick", base, true, 404},
+		{"desktop-ca-pick", base, true, 404},
+		{"desktop-notifications", base, true, 404},
+	} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/"+probe.route, strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Origin", probe.origin)
+		if probe.auth {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("request failed for %s", probe.route)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != probe.want {
+			t.Errorf("%s: got %d, want %d", probe.route, resp.StatusCode, probe.want)
+		}
+	}
 }

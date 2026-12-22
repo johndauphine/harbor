@@ -42,6 +42,9 @@ try {
     $start = [Diagnostics.ProcessStartInfo]::new("$root\check.exe")
     $start.UseShellExecute = $false
     $start.WorkingDirectory = "$root\src"
+    # Explorer reports long paths. GitHub's Windows TMP can use an 8.3 alias.
+    $start.Environment['TEMP'] = $root
+    $start.Environment['TMP'] = $root
     $start.Environment['HARBOR_ACCEPTANCE_DRIVER'] = if ($Automate) { '1' } else { '0' }
     $start.Environment['HARBOR_MINIO_BINARY'] = $MinioBinary
     $start.Environment['HARBOR_ACCEPTANCE_EXE'] = "$root\unpacked\$name"

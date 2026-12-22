@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -555,6 +556,17 @@ func TestMinIOResilienceWorker(t *testing.T) {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(stop)
+	if runtime.GOOS == "windows" {
+		// Process.Signal(os.Interrupt) is unsupported on Windows. Only this
+		// test worker reads the private parent pipe. The server follows its
+		// normal graceful shutdown path, including the transfer journal.
+		go func() {
+			var request [1]byte
+			if _, err := io.ReadFull(os.Stdin, request[:]); err == nil && request[0] == 'q' {
+				stop <- os.Interrupt
+			}
+		}()
+	}
 	fmt.Println("MINIO_WORKER_URL=http://" + l.Addr().String())
 	if err = serveUntilStopped(a, server, l, stop); err != nil {
 		t.Fatal(err)
@@ -565,6 +577,15 @@ type minioWorker struct {
 	cmd     *exec.Cmd
 	url     string
 	logPath string
+	control io.WriteCloser
+}
+
+func (w *minioWorker) interrupt() error {
+	if w.control == nil {
+		return w.cmd.Process.Signal(os.Interrupt)
+	}
+	_, err := w.control.Write([]byte{'q'})
+	return err
 }
 
 func startMinIOWorker(t *testing.T, f *minioResilience) *minioWorker {
@@ -581,12 +602,20 @@ func startMinIOWorker(t *testing.T, f *minioResilience) *minioWorker {
 		t.Fatal(err)
 	}
 	cmd.Stderr = log
+	var control io.WriteCloser
+	if runtime.GOOS == "windows" {
+		control, err = cmd.StdinPipe()
+		if err != nil {
+			log.Close()
+			t.Fatal(err)
+		}
+	}
 	if err = cmd.Start(); err != nil {
 		log.Close()
 		t.Fatal(err)
 	}
 	log.Close()
-	worker := &minioWorker{cmd: cmd, logPath: logPath}
+	worker := &minioWorker{cmd: cmd, logPath: logPath, control: control}
 	t.Cleanup(func() {
 		if cmd.ProcessState == nil {
 			_ = cmd.Process.Kill()
@@ -777,7 +806,7 @@ func TestMinIOResilienceProcessRecovery(t *testing.T) {
 						t.Fatal(err)
 					}
 				} else {
-					if err := worker.cmd.Process.Signal(os.Interrupt); err != nil {
+					if err := worker.interrupt(); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -836,7 +865,9 @@ func TestMinIOResilienceProcessRecovery(t *testing.T) {
 					assertNoMinIOPartials(t, f.root)
 				}
 				assertMinIOFile(t, f.source, f.payload)
-				_ = recovered.cmd.Process.Signal(os.Interrupt)
+				if err := recovered.interrupt(); err != nil {
+					t.Fatal(err)
+				}
 				if err := recovered.cmd.Wait(); err != nil {
 					t.Fatal(err)
 				}
