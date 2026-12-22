@@ -104,7 +104,7 @@ func TestSaveLocationListsOnlyFolders(t *testing.T) {
 }
 
 func TestUploadLocationsListsRegularFiles(t *testing.T) {
-	dir := t.TempDir()
+	dir := chooserTempDir(t)
 	os.Mkdir(filepath.Join(dir, "Folder"), 0700)
 	os.WriteFile(filepath.Join(dir, "file.txt"), []byte("test"), 0600)
 	os.Symlink(filepath.Join(dir, "file.txt"), filepath.Join(dir, "link"))

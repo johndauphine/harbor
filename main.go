@@ -113,10 +113,11 @@ func serveUntilStopped(app *App, server *http.Server, listener net.Listener, sto
 }
 
 func webHandler(a *App, host, token string) http.Handler {
+	var chooser uploadChooser
 	files, _ := fs.Sub(assets, "frontend")
 	static := http.FileServer(http.FS(files))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
@@ -221,9 +222,18 @@ func webHandler(a *App, host, token string) http.Handler {
 			Prefix             string
 			Token              string
 			ID                 string
+			IDs                []string
 			Key                string
 			ETag               string
 			Path               string
+			Relative           string
+			WholeBucket        bool
+			LocationID         string
+			Names              []string
+			Folder             bool
+			Current            bool
+			Ticket             string
+			Tickets            []string
 			Name               string
 			Confirmation       string
 			Mode               string
@@ -238,9 +248,19 @@ func webHandler(a *App, host, token string) http.Handler {
 		var value interface{}
 		var err error
 		switch r.URL.Path {
-		case "/api/delete-file", "/api/upload-local", "/api/download":
+		case "/api/delete-file", "/api/preview-delete", "/api/upload-local", "/api/download", "/api/download-list", "/api/upload-folder", "/api/upload-locations", "/api/upload-selection", "/api/create-folder", "/api/open", "/api/object-info":
 			if in.ConnectionIdentity == "" {
 				http.Error(w, "Connection identity required; refresh and review the destination", 400)
+				return
+			}
+		}
+		scope := uploadScope{ProfileID: in.ProfileID, Bucket: in.Bucket, Prefix: in.Prefix, ConnectionIdentity: in.ConnectionIdentity}
+		if r.URL.Path == "/api/upload-locations" || r.URL.Path == "/api/upload-selection" {
+			a.profileMu.RLock()
+			_, err = a.connectionLocked(scope.ProfileID, scope.ConnectionIdentity)
+			a.profileMu.RUnlock()
+			if err != nil || scope.Bucket == "" {
+				http.Error(w, "Refresh and review the upload destination", 400)
 				return
 			}
 		}
@@ -250,7 +270,7 @@ func webHandler(a *App, host, token string) http.Handler {
 		case "/api/save":
 			value, err = a.SaveProfile(in.Profile, in.Secret)
 		case "/api/preview-delete":
-			value, err = a.PreviewDelete(r.Context(), in.ProfileID, in.Bucket, in.Prefix, in.Kind)
+			value, err = a.PreviewDelete(r.Context(), in.ProfileID, in.Bucket, in.Prefix, in.Kind, in.ConnectionIdentity)
 		case "/api/execute-delete":
 			value, err = a.ExecuteDelete(r.Context(), in.PlanID, in.Confirmation)
 		case "/api/delete-bucket":
@@ -272,19 +292,43 @@ func webHandler(a *App, host, token string) http.Handler {
 		case "/api/create-bucket":
 			value, err = a.CreateBucket(in.ProfileID, in.Bucket)
 		case "/api/create-folder":
-			value, err = a.CreateFolder(in.ProfileID, in.Bucket, in.Prefix, in.Key)
+			value, err = a.CreateFolder(in.ProfileID, in.Bucket, in.Prefix, in.Key, in.ConnectionIdentity)
 		case "/api/browse":
 			value, err = a.Browse(in.ProfileID, in.Bucket, in.Prefix, in.Token, in.ConnectionIdentity)
+		case "/api/open":
+			if in.Path != "" || in.Name != "" || in.Relative != "" {
+				err = errors.New("Open accepts only a selected storage object")
+				break
+			}
+			value, err = a.openObjectCopy(r.Context(), in.ProfileID, in.Bucket, in.Key, in.ETag, in.ConnectionIdentity)
+		case "/api/object-info":
+			value, err = a.objectInfo(r.Context(), in.ProfileID, in.Bucket, in.Key, in.ETag, in.ConnectionIdentity, in.Kind)
 		case "/api/upload-locations":
-			value, err = uploadLocations(in.Path)
+			value, err = chooser.list(r.Context(), in.Path, scope)
+		case "/api/upload-selection":
+			value, err = chooser.choose(r.Context(), scope, in.LocationID, in.Names, in.Folder, in.Current)
+		case "/api/upload-release":
+			chooser.release(in.Tickets)
 		case "/api/upload-local":
-			value, err = a.QueueLocalUpload(r.Context(), in.ProfileID, in.Bucket, in.Key, in.Path, in.ConnectionIdentity)
+			if in.Path != "" {
+				err = fmt.Errorf("Choose local files in the upload dialog")
+				break
+			}
+			value, err = chooser.queue(r.Context(), a, scope, in.Key, in.Ticket)
+		case "/api/upload-folder":
+			err = a.ensureUploadFolder(r.Context(), in.ProfileID, in.Bucket, in.Key, in.ConnectionIdentity)
+		case "/api/download-list":
+			value, err = a.downloadList(r.Context(), in.ProfileID, in.Bucket, in.Prefix, in.Token, in.ConnectionIdentity, in.WholeBucket)
 		case "/api/save-locations":
 			value, err = saveLocations(in.Path)
 		case "/api/save-download":
 			value, err = a.SaveDownload(r.Context(), in.ID, in.Path, in.Name, in.Overwrite)
 		case "/api/download":
-			value, err = a.QueueDownloadTo(in.ProfileID, in.Bucket, in.Key, in.Path, in.Name, in.Overwrite, in.ConnectionIdentity)
+			if in.Relative != "" {
+				value, err = a.queueTreeEntry(r.Context(), in.ProfileID, in.Bucket, in.Key, in.Path, in.Relative, in.Overwrite, in.ConnectionIdentity)
+			} else {
+				value, err = a.QueueDownloadTo(in.ProfileID, in.Bucket, in.Key, in.Path, in.Name, in.Overwrite, in.ConnectionIdentity)
+			}
 		case "/api/transfer-tuning":
 			value = a.TransferTuningStatus()
 		case "/api/set-transfer-tuning":
@@ -295,9 +339,11 @@ func webHandler(a *App, host, token string) http.Handler {
 		case "/api/transfers":
 			value = a.Transfers()
 		case "/api/cancel":
-			a.CancelTransfer(in.ID)
+			err = a.CancelTransfer(in.ID)
 		case "/api/retry":
 			err = a.RetryTransfer(in.ID)
+		case "/api/transfer-control":
+			value, err = a.controlTransfers(in.Mode, in.IDs)
 		default:
 			http.NotFound(w, r)
 			return

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -17,11 +18,12 @@ type SaveResult struct {
 	NeedsOverwrite bool
 }
 type SaveLocations struct {
-	Path    string
-	Parent  string
-	Home    string
-	Folders []string
-	Files   []LocalFile `json:",omitempty"`
+	Path       string
+	Parent     string
+	Home       string
+	Folders    []string
+	Files      []LocalFile `json:",omitempty"`
+	LocationID string      `json:",omitempty"`
 }
 
 func saveLocations(directory string) (SaveLocations, error) {
@@ -51,6 +53,14 @@ func saveLocations(directory string) (SaveLocations, error) {
 	}
 	return result, nil
 }
+
+func validSaveName(name string) bool {
+	if runtime.GOOS == "windows" {
+		return safeLocalName(name)
+	}
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
+}
+
 func (a *App) SaveDownload(ctx context.Context, id, directory, name string, overwrite bool) (result SaveResult, saveErr error) {
 	var done func()
 	ctx, done, saveErr = a.beginOperation(ctx)
@@ -78,7 +88,7 @@ func (a *App) SaveDownload(ctx context.Context, id, directory, name string, over
 			}
 		}
 	}()
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") || !filepath.IsAbs(directory) {
+	if !validSaveName(name) || !filepath.IsAbs(directory) {
 		return SaveResult{}, errors.New("Choose a folder and enter a filename without slashes")
 	}
 	a.mu.Lock()
@@ -153,7 +163,7 @@ func copyDownload(ctx context.Context, source io.Reader, destination string, ove
 
 // QueueDownloadTo confirms the destination before starting any transfer.
 func (a *App) QueueDownloadTo(profile, bucket, key, directory, name string, overwrite bool, expected ...string) (SaveResult, error) {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") || !filepath.IsAbs(directory) {
+	if !validSaveName(name) || !filepath.IsAbs(directory) {
 		return SaveResult{}, errors.New("Choose a folder and enter a filename without slashes")
 	}
 	st, err := os.Stat(directory)
@@ -188,25 +198,13 @@ type LocalFile struct {
 }
 
 func uploadLocations(directory string) (SaveLocations, error) {
-	result, err := saveLocations(directory)
-	if err != nil {
-		return result, err
-	}
-	entries, err := os.ReadDir(result.Path)
-	if err != nil {
-		return result, err
-	}
-	result.Files = []LocalFile{}
-	for _, entry := range entries {
-		if entry.Type().IsRegular() {
-			if info, err := entry.Info(); err == nil && info.Mode().IsRegular() {
-				result.Files = append(result.Files, LocalFile{Name: entry.Name(), Size: info.Size()})
-			}
-		}
-	}
-	return result, nil
+	result, _, err := inspectLocation(context.Background(), directory)
+	return result, err
 }
 func (a *App) QueueLocalUpload(ctx context.Context, profile, bucket, key, path string, expected ...string) (string, error) {
+	return a.queueLocalSource(ctx, profile, bucket, key, path, nil, expected...)
+}
+func (a *App) queueLocalSource(ctx context.Context, profile, bucket, key, path string, reviewed os.FileInfo, expected ...string) (string, error) {
 	ctx, done, err := a.beginOperation(ctx)
 	if err != nil {
 		return "", err
@@ -226,9 +224,23 @@ func (a *App) QueueLocalUpload(ctx context.Context, profile, bucket, key, path s
 	if err != nil {
 		return "", err
 	}
-	st, err := os.Lstat(path)
-	if err != nil {
-		return "", err
+	var sourceRoot *os.Root
+	var st os.FileInfo
+	if reviewed != nil {
+		sourceRoot, err = checkedDirectory(filepath.Dir(path))
+		if err != nil {
+			return "", err
+		}
+		defer sourceRoot.Close()
+		st, err = sourceRoot.Lstat(filepath.Base(path))
+		if err != nil || !sameEntry(reviewed, st) {
+			return "", errors.New("Selected file changed. Choose the file again")
+		}
+	} else {
+		st, err = os.Lstat(path)
+		if err != nil {
+			return "", err
+		}
 	}
 	if !st.Mode().IsRegular() {
 		return "", errors.New("Select a regular file")
@@ -243,11 +255,20 @@ func (a *App) QueueLocalUpload(ctx context.Context, profile, bucket, key, path s
 	}
 	defer release()
 	stageStarted := time.Now()
-	source, err := os.Open(path)
+	var source *os.File
+	if sourceRoot != nil {
+		source, err = sourceRoot.Open(filepath.Base(path))
+	} else {
+		source, err = os.Open(path)
+	}
 	if err != nil {
 		return "", err
 	}
 	defer source.Close()
+	opened, err := source.Stat()
+	if err != nil || !sameEntry(st, opened) || reviewed != nil && !sameEntry(reviewed, opened) {
+		return "", errors.New("Selected file changed before staging. Choose it again")
+	}
 	dir, err := a.transferCacheDir()
 	if err != nil {
 		return "", err
@@ -265,6 +286,18 @@ func (a *App) QueueLocalUpload(ctx context.Context, profile, bucket, key, path s
 		copyErr = staged.Sync()
 	}
 	closeErr := staged.Close()
+	after, statErr := source.Stat()
+	if statErr != nil || !sameEntry(opened, after) || n != opened.Size() {
+		os.Remove(stagedPath)
+		return "", errors.New("The source could not be read completely or changed during staging. Choose it again")
+	}
+	if sourceRoot != nil {
+		current, e := sourceRoot.Lstat(filepath.Base(path))
+		if e != nil || !sameEntry(reviewed, current) {
+			os.Remove(stagedPath)
+			return "", errors.New("Selected file changed during staging. Choose it again")
+		}
+	}
 	if copyErr != nil || closeErr != nil || n > limit {
 		os.Remove(stagedPath)
 		return "", errors.New("Could not stage upload; check file access and the 5 GiB limit")

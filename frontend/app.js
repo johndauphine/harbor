@@ -1,5 +1,16 @@
 var workspaceUI, bucketRequest = 0;
-const $=id=>document.getElementById(id);let session=location.hash.slice(1)||sessionStorage.getItem('harbor-session');if(session){sessionStorage.setItem('harbor-session',session);history.replaceState(null,'',location.pathname)}let profile='',bucket='',prefix='',next='',objects=[],selected=null,selectedKeys=new Set(),deleting=false,browseRequest=0,connectionRequest=0,listingContext=null,listingState='empty',objectFilter='',filterLocation='',sortKey='name',sortAscending=true;async function api(route,data={}){const r=await fetch('/api/'+route,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session},body:JSON.stringify(data)});let v=await r.json();if(!r.ok)throw Error(v.error||'Request failed');return v}function message(s){$('message').textContent=s;$('message').className=/credential cleanup (?:is )?pending/i.test(s)?'status-warning':/failed|error|unable|could not|denied/i.test(s)?'status-error':/completed|saved|deleted|created/i.test(s)?'status-success':''}function action(fn){return async()=>{try{await fn()}catch(e){message(e.message)}}}function button(text,fn){const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=action(async()=>{await fn()});return b}function formatBytes(value){
+let activeKey = null, rangeAnchor = null;
+let selectionRevision=0,folderScan=null;
+const uploadSelections=new Map();
+const $=id=>document.getElementById(id);let session=location.hash.slice(1)||sessionStorage.getItem('harbor-session');if(session){sessionStorage.setItem('harbor-session',session);history.replaceState(null,'',location.pathname)}let profile='',bucket='',prefix='',next='',objects=[],selected=null,selectedKeys=new Set(),deleting=false,browseRequest=0,connectionRequest=0,listingContext=null,listingState='empty',objectFilter='',filterLocation='',sortKey='name',sortAscending=true;
+async function api(route,data={},signal){
+ const r=await fetch('/api/'+route,{signal,method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session},body:JSON.stringify(data)});
+ if(!r.ok&&r.headers?.get('Content-Type')?.startsWith('text/plain'))throw Error((await r.text()).trim()||'Request failed');
+ const v=await r.json();
+ if(!r.ok)throw Error(v.error||'Request failed');
+ return v;
+}
+function message(s){$('message').textContent=s;$('message').className=/credential cleanup (?:is )?pending/i.test(s)?'status-warning':/failed|error|unable|could not|denied/i.test(s)?'status-error':/completed|saved|deleted|created/i.test(s)?'status-success':''}function action(fn){return async()=>{try{await fn()}catch(e){message(e.message)}}}function button(text,fn){const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=action(async()=>{await fn()});return b}function formatBytes(value){
  const bytes=Math.max(0,Number(value)||0),units=['B','KiB','MiB','GiB','TiB'];
  if(bytes<1024)return bytes.toLocaleString()+' B';
  const unit=Math.min(Math.floor(Math.log(bytes)/Math.log(1024)),units.length-1);
@@ -60,16 +71,42 @@ async function profiles(isCurrent=()=>true){
  choices.append(button('Edit',()=>{menu.open=false;editConnection(p)}));choices.append(button('Delete',async()=>{menu.open=false;await deleteConnection(p)}));menu.append(toggle);menu.append(choices);row.append(select);row.append(menu);return row;
  }));
 }
+// The negative action is focused by default. Escape always declines.
+function askQuestion(title,text,accept,decline='Cancel',onStop=null){
+ const dialog=$('question-dialog');
+ if(dialog.open)return Promise.resolve(false);
+ $('question-title').textContent=title;$('question-text').textContent=text;
+ $('question-yes').textContent=accept;$('question-no').textContent=decline;
+ return new Promise(resolve=>{
+  const finish=answer=>{
+   if(!dialog.open)return;
+   dialog.close();
+   resolve(answer);
+  };
+  $('question-yes').onclick=()=>finish(true);
+  $('question-no').onclick=()=>finish(false);
+  $('question-stop').hidden=!onStop;
+  $('question-stop').onclick=onStop?()=>{onStop();finish(false)}:null;
+  dialog.oncancel=e=>{e.preventDefault();finish(false)};
+  dialog.showModal();
+  $('question-no').focus?.();
+ });
+}
 async function deleteConnection(p){
- if(!confirm('Delete connection “'+p.Name+'”?\nThis removes its saved settings and credentials from this computer. Buckets and files will not be deleted.'))return;
+ if(!await askQuestion('Delete connection “'+p.Name+'”?','This removes its saved settings and credentials from this computer. Buckets and files will not be deleted.','Delete connection'))return;
  const result=await api('delete-profile',{ProfileID:p.ID});
  if(profile===p.ID){profile='';connectionRequest++;$('buckets').replaceChildren();clearBucket()}
  await profiles();message(result?.Warning||'Deleted connection: '+p.Name);
 }
 // Keep each visible listing attached to the location that produced it.
 function currentListing(context=listingContext){return !!context&&context.Connection===connectionRequest&&profile===context.ProfileID&&bucket===context.Bucket&&prefix===context.Prefix&&objectFilter===context.Filter}
-function clearListing(state='empty'){updateWorkspace();listingContext=null;listingState=state;objects=[];next='';selectedKeys.clear();$('more').hidden=true;$('more').disabled=false;renderObjects([])}
+function clearListing(state='empty'){
+ cancelFolderScan();selectionRevision++;
+ updateWorkspace();listingContext=null;listingState=state;objects=[];next='';selectedKeys.clear();
+ $('more').hidden=true;$('more').disabled=false;renderObjects([]);
+}
 async function browse(append=false,options={}){
+ const previousSelection=selectionRevision;
  closePathSuggestions();const scope=JSON.stringify([profile,bucket,prefix]);if(filterLocation!==scope){objectFilter='';$('object-search').value='';filterLocation=scope}
  const previousContext=currentListing()?listingContext:null;
  if(append&&(!previousContext||!next||listingState==='loading'))return false;
@@ -83,8 +120,18 @@ async function browse(append=false,options={}){
  let page;try{page=await api('browse',{ProfileID:target.ProfileID,Bucket:target.Bucket,Prefix:target.Prefix+target.Filter,Token:token,...(append?{ConnectionIdentity:previousContext.ConnectionIdentity}:{})});if(!page.ConnectionIdentity||append&&page.ConnectionIdentity!==previousContext.ConnectionIdentity)throw Error('Connection changed; refresh and review the listing again')}
  catch(e){if(request!==browseRequest||!currentListing(target))return false;if(previousContext===listingContext&&currentListing(previousContext)){listingState='ready';$('more').disabled=false}else clearListing('error');throw e}
  if(request!==browseRequest||!currentListing(target))return false;
- const selectedKey=previousContext===listingContext&&previousContext?.ConnectionIdentity===page.ConnectionIdentity?[...selectedKeys]:[];
- objects=append?previousObjects.concat(page.Objects):page.Objects;next=page.Next;listingContext=Object.freeze({...target,ConnectionIdentity:page.ConnectionIdentity});listingState='ready';$('more').disabled=false;$('more').hidden=!next;renderObjects(selectedKey);
+ const sameConnection=previousContext===listingContext&&previousContext?.ConnectionIdentity===page.ConnectionIdentity;
+ const reset=options.resetSelection&&(!options.quiet||previousSelection===selectionRevision);
+ const selectedKey=sameConnection&&!reset?[...selectedKeys]:[];
+ if(options.afterUpload&&page.Next&&selectedKey.length){
+  const visible=new Set(page.Objects.map(o=>o.Key));
+  if(selectedKey.some(key=>!visible.has(key))){
+   listingState='ready';$('more').disabled=false;
+   return false;
+  }
+ }
+ if(!sameConnection||reset)activeKey=rangeAnchor=null;
+ objects=append?previousObjects.concat(page.Objects):page.Objects;next=page.Next;listingContext=Object.freeze({...target,ConnectionIdentity:page.ConnectionIdentity,Appended:append});listingState='ready';$('more').disabled=false;$('more').hidden=!next;renderObjects(selectedKey);
  if(!options.quiet){
   message(target.Bucket+'/'+target.Prefix+' · '+objects.length+' entries');
   // A wrapped status can add a page scrollbar. On navigation, reveal
@@ -115,10 +162,10 @@ $('add').onclick=()=>editConnection();$('close').onclick=closeConnection;$('conn
  message((result?.Warning||'Connection saved securely')+navigationError);
  }catch(e){if(isCurrent()){if(committed){if(isNavigationCurrent())message((warning||'Connection saved securely')+'; refresh failed: '+e.message)}else $('connection-error').textContent=e.message}}
  finally{if(isCurrent()){connectionPending=null;$('connection-save').disabled=false}if(committed&&warning&&!isNavigationCurrent())message(warning)}
-};$('refresh').onclick=action(()=>browse());$('go').onclick=action(openTypedPath);$('up').onclick=action(async()=>{prefix=prefix.replace(/[^/]+\/$/,'');await browse()});$('test').onclick=action(async()=>{if(!profile)throw Error('Choose a connection first');message(await api('test',{ProfileID:profile}))});$('more').onclick=action(()=>browse(true));action(profiles)();
+};$('refresh').onclick=action(()=>browse(false,{resetSelection:true}));$('go').onclick=action(openTypedPath);$('up').onclick=action(goUp);$('test').onclick=action(async()=>{if(!profile)throw Error('Choose a connection first');message(await api('test',{ProfileID:profile}))});$('more').onclick=action(()=>browse(true));action(profiles)();
 
 let uploading=false,uploadTarget=null,uploadItems=[],uploadStop=false,uploadCollecting=false,uploadGeneration=0;
-const nativeUploadPicker=typeof window!=='undefined'&&!!window.runtime;
+const desktopShell=typeof window!=='undefined'&&!!window.runtime;
 function localChild(directory,name){const sep=directory.includes('\\')?'\\':'/';return directory.replace(/[\\/]$/,'')+sep+name}
 function renderUpload(){
  const busy=uploading||uploadCollecting;
@@ -128,55 +175,216 @@ function renderUpload(){
  $('upload-add-files').disabled=busy;$('upload-add-folder').disabled=busy;
  $('upload-cancel').textContent=uploading?(uploadStop?'Stopping after this file…':'Stop after this file'):'Cancel';
  $('upload-empty').hidden=uploadItems.length>0;$('upload-table').hidden=!uploadItems.length;
- $('upload-selection').textContent=uploadItems.length+' '+(uploadItems.length===1?'file':'files')+' · '+formatBytes(uploadItems.reduce((sum,item)=>sum+item.file.size,0));
+ const folders=uploadItems.filter(i=>i.folder).length;
+ const n=uploadItems.length-folders;
+ $('upload-selection').textContent=n+' '+(n===1?'file':'files')+(folders?' · '+folders+' empty folder'+(folders===1?'':'s'):'')+' · '+formatBytes(uploadItems.reduce((sum,item)=>sum+item.file.size,0));
  $('upload-rows').replaceChildren(...uploadItems.map(item=>{
   const row=document.createElement('tr');
-  for(const value of [item.path,item.file.name.includes('.')?item.file.name.split('.').pop().toUpperCase():'File',formatBytes(item.file.size),item.status||'Ready']){const cell=document.createElement('td');cell.textContent=value;cell.title=value;row.append(cell)}
-  const cell=document.createElement('td'),remove=button('Remove',()=>{if(busy)return;const index=uploadItems.indexOf(item);uploadItems=uploadItems.filter(peer=>peer!==item);renderUpload();const nextRow=$('upload-rows').children[Math.min(index,uploadItems.length-1)];(nextRow?.children[4].children[0]||$('upload-add-files')).focus?.()});remove.disabled=busy;remove.setAttribute('aria-label','Remove '+item.path);cell.append(remove);row.append(cell);return row;
+  for(const value of [item.path+(item.folder?"/":""),item.folder?"Folder":item.file.name.includes('.')?item.file.name.split('.').pop().toUpperCase():'File',formatBytes(item.file.size),item.status||'Ready']){const cell=document.createElement('td');cell.textContent=value;cell.title=value;row.append(cell)}
+  const cell=document.createElement('td'),remove=button('Remove',()=>{if(busy)return;releaseLocal([item]);const index=uploadItems.indexOf(item);uploadItems=uploadItems.filter(peer=>peer!==item);renderUpload();const nextRow=$('upload-rows').children[Math.min(index,uploadItems.length-1)];(nextRow?.children[4].children[0]||$('upload-add-files')).focus?.()});remove.disabled=busy;remove.setAttribute('aria-label','Remove '+item.path);cell.append(remove);row.append(cell);return row;
  }));
 }
 function addUploadFiles(files){
- if(uploading||uploadCollecting)return;
+ if(uploading||uploadCollecting||!uploadTarget||!$('upload-dialog').open)return;
  const errors=[];
  for(const entry of files){
   const file=entry.file||entry,path=entry.path||file.webkitRelativePath||file.name;
   if(!path||path.startsWith('/')||path.split('/').some(part=>!part||part==='.'||part==='..')||path.includes('\0')){errors.push('Invalid file path: '+path);continue}
   if(file.size>5*1024**3){errors.push(path+' exceeds the 5 GiB file limit.');continue}
-  if(nativeUploadPicker&&!entry.localPath&&file.size>64*1024**2){errors.push(path+': use Add files or Add folder for desktop files larger than 64 MiB.');continue}
+  if(desktopShell&&!entry.ticket&&file.size>64*1024**2){errors.push(path+': use Add files or Add folder for desktop files larger than 64 MiB.');continue}
   if(uploadItems.some(item=>item.path===path)){errors.push(path+' is already in the list. Remove it before choosing a replacement.');continue}
   if(uploadItems.length>=1000){errors.push('Select up to 1,000 files per upload.');break}
-  uploadItems.push({file,path,localPath:entry.localPath,status:'Ready'});
+  uploadItems.push({file,path,folder:!!entry.folder,ticket:entry.ticket,status:'Ready'});
  }
  $('upload-error').textContent=errors.join('\n');renderUpload();
 }
-$('upload').onclick=action(async()=>{
+async function openUpload(picker){
+ if(uploading||$('upload-dialog').open)return;
+ cancelFolderScan();
  if(!bucket)throw Error('Choose a bucket first');uploadGeneration++;uploadItems=[];uploadStop=false;uploadCollecting=false;
  const identity=currentListing()?listingContext.ConnectionIdentity:connectionProfiles.find(p=>p.ID===profile)?.Identity;
  if(!identity)throw Error('Refresh the connection before uploading');
  uploadTarget=Object.freeze({ProfileID:profile,Bucket:bucket,Prefix:prefix,ConnectionIdentity:identity});
  $('upload-destination').textContent='s3://'+bucket+'/'+prefix;
  $('upload-connection').textContent=connectionProfiles.find(p=>p.ID===profile)?.Name||profile;
- $('upload-error').textContent='';$('upload-file-input').value='';$('upload-folder-input').value='';renderUpload();$('upload-dialog').showModal();
-});
-async function pickUploadFiles(folder){
- if(uploading||uploadCollecting)return;
- if(!nativeUploadPicker){$(folder?'upload-folder-input':'upload-file-input').click();return}
- const generation=uploadGeneration;uploadCollecting=true;renderUpload();$('upload-error').textContent='Choosing files…';
- try{
-  const files=await api('desktop-upload-pick',{Folder:folder});
-  if(generation!==uploadGeneration)return;
-  uploadCollecting=false;addUploadFiles(files.map(file=>({file:{name:file.name,size:file.size},path:file.path,localPath:file.localPath})));
-  if(folder&&!files.length)$('upload-error').textContent='No files selected. Empty folders are not uploaded.';
- }catch(error){if(generation===uploadGeneration)$('upload-error').textContent='Could not add files: '+error.message}
- finally{if(generation===uploadGeneration){uploadCollecting=false;renderUpload()}}
+ $('upload-error').textContent='';renderUpload();$('upload-dialog').showModal();
+ if(picker)await pickUploadFiles(picker==='folder');
 }
+$('upload').onclick=action(()=>openUpload());
+
+function emptyUploadFolder(path){
+ return {path,folder:true,file:{name:path.split('/').pop(),size:0}};
+}
+// The list returns display metadata only. Each selection is reviewed against
+// the captured destination and returns single-use file references for Go.
+let localPicker=null,lastLocalPath='';
+function releaseLocal(items){
+ const tickets=items.map(i=>i.ticket).filter(Boolean);
+ if(tickets.length)api('upload-release',{Tickets:tickets}).catch(()=>{}); // Expiry also clears abandoned drafts.
+}
+function closeLocal(){
+ const opener=localPicker?.folder?'upload-add-folder':'upload-add-files';
+ localPicker=null;
+ $('local-dialog').close();
+ $('local-items').replaceChildren();
+ uploadCollecting=false;
+ renderUpload();
+ $(opener).focus?.({preventScroll:true});
+}
+function validLocal(p,request=p.request){
+ return p===localPicker&&request===p.request&&p.generation===uploadGeneration&&$('local-dialog').open;
+}
+function updateLocal(p){
+ const count=p.selected.size,dir=p.dir;
+ $('local-count').textContent=p.loading?'Opening folder…':p.adding?'Checking selection…':count+' selected';
+ $('local-go').disabled=$('local-path').disabled=$('local-home').disabled=$('local-downloads').disabled=p.adding;
+ $('local-up').disabled=p.adding||!dir||dir.Parent===dir.Path;
+ $('local-all').disabled=p.adding||!p.options.length;
+ $('local-all').textContent=count&&count===p.options.length?'Clear selection':'Select all';
+ $('local-current').hidden=!p.folder;
+ $('local-current').disabled=p.adding||!p.folder||!dir||dir.Parent===dir.Path||!!count;
+ $('local-add').disabled=p.adding||!dir||!count;
+ $('local-add').textContent=count?'Add selected ('+count+')':'Add selected';
+ $('local-items').setAttribute('aria-busy',String(p.loading||p.adding));
+ for(const opt of p.options){
+  const chosen=p.selected.has(opt.name);
+  opt.control.setAttribute('aria-pressed',String(chosen));
+  opt.mark.textContent=chosen?'✓':'□';
+  opt.control.disabled=p.adding;
+ }
+}
+function chooseLocal(p,index,e){
+ if(!validLocal(p)||p.adding||!p.dir)return;
+ const name=p.options[index].name;
+ if(e.shiftKey&&p.anchor!==null){
+  if(!e.ctrlKey&&!e.metaKey)p.selected.clear();
+  for(let i=Math.min(index,p.anchor);i<=Math.max(index,p.anchor);i++)p.selected.add(p.options[i].name);
+ }else{
+  if(p.selected.has(name))p.selected.delete(name);else p.selected.add(name);
+  p.anchor=index;
+ }
+ updateLocal(p);
+}
+function renderLocal(p){
+ const dir=p.dir,request=p.request;
+ const list=$('local-items');
+ list.replaceChildren();
+ function render(name,isFolder,size){
+  const row=document.createElement('div');row.className='local-row';
+  const open=()=>{if(validLocal(p,request)&&!p.adding)return loadLocal(localChild(dir.Path,name))};
+  const control=button('',open);control.className='local-choice';control.title=name;
+  const mark=document.createElement('span');mark.className='local-mark';mark.setAttribute('aria-hidden','true');
+  const label=document.createElement('span');label.className='local-name';label.textContent=name;
+  const detail=document.createElement('span');detail.className='local-size';detail.textContent=isFolder?'Folder':formatBytes(size);
+  if(isFolder===p.folder){
+   const index=p.options.length;
+   p.options.push({name,mark,control});
+   control.append(mark);
+   control.onclick=(e={})=>{if(validLocal(p,request))chooseLocal(p,index,e)};
+  }
+  if(workspaceUI)control.append(workspaceUI.icon(isFolder?'folder':'file'));
+  control.append(label,detail);row.append(control);
+  if(isFolder&&p.folder){
+   const enter=button('Open',open);enter.className='local-open';
+   enter.setAttribute('aria-label','Open '+name);row.append(enter);
+   control.ondblclick=action(open);
+  }
+  list.append(row);
+ }
+ for(const name of dir.Folders)render(name,true);
+ if(!p.folder)for(const file of dir.Files||[])render(file.Name,false,file.Size);
+ if(!list.children.length)list.textContent=p.folder?'No subfolders. You can add the current folder.':'No files or folders here.';
+ list.scrollTop=0;
+}
+function resetLocal(p){
+ p.request++;p.dir=null;p.options=[];p.selected.clear();p.anchor=null;p.loading=false;
+ $('local-items').replaceChildren();$('local-error').textContent='';updateLocal(p);
+}
+async function loadLocal(path=''){
+ const p=localPicker;
+ if(!p||p.adding)return;
+ resetLocal(p);const request=p.request;
+ p.loading=true;$('local-path').value=path;updateLocal(p);
+ try{
+  const dir=await api('upload-locations',{...p.target,Path:path});
+  if(!validLocal(p,request))return;
+  p.dir=dir;p.home=dir.Home;$('local-path').value=dir.Path;
+  renderLocal(p);
+ }catch(error){if(validLocal(p,request))$('local-error').textContent='Could not open folder. '+error.message}
+ finally{if(validLocal(p,request)){p.loading=false;updateLocal(p)}}
+}
+async function addLocal(current=false){
+ const p=localPicker;
+ if(!p||!p.dir||p.adding||$(current?'local-current':'local-add').disabled)return;
+ p.adding=true;updateLocal(p);$('local-error').textContent='';
+ try{
+  const entries=await api('upload-selection',{...p.target,LocationID:p.dir.LocationID,Folder:p.folder,Current:current,Names:[...p.selected]});
+  if(!validLocal(p)){releaseLocal(entries);return}
+  if(!entries.length||entries.some(f=>!f.folder&&!f.ticket)){
+   releaseLocal(entries);throw Error('Choose the files again to refresh their metadata.');
+  }
+  if(entries.length+uploadItems.length>1000){
+   releaseLocal(entries);throw Error('The review can hold up to 1,000 items. Choose fewer or remove items first.');
+  }
+  lastLocalPath=p.dir.Path;
+  closeLocal();
+  addUploadFiles(entries.map(f=>({file:{name:f.name,size:f.size},path:f.path,folder:f.folder,ticket:f.ticket})));
+  const kept=new Set(uploadItems.map(i=>i.ticket));
+  releaseLocal(entries.filter(f=>f.ticket&&!kept.has(f.ticket)));
+  revealUploadReview();
+ }catch(error){if(validLocal(p))$('local-error').textContent='Could not add selection. '+error.message}
+ finally{if(validLocal(p)){p.adding=false;updateLocal(p)}}
+}
+async function pickUploadFiles(folder){
+ if(uploading||uploadCollecting||!uploadTarget||!$('upload-dialog').open)return;
+ uploadCollecting=true;renderUpload();$('upload-error').textContent='';
+ localPicker={folder,generation:uploadGeneration,target:uploadTarget,request:0,selected:new Set(),adding:false};
+ $('local-title').textContent=folder?'Choose folders':'Choose files';
+ $('local-help').textContent=folder?'Select folders to include their contents, or use Open to browse inside.':'Select one or more files. Open a folder to see its contents.';
+ $('local-dialog').showModal();
+ await loadLocal(lastLocalPath);
+}
+$('local-form').onsubmit=e=>{e.preventDefault();return loadLocal($('local-path').value)};
+$('local-path').oninput=()=>{if(localPicker&&!localPicker.adding)resetLocal(localPicker)};
+$('local-up').onclick=()=>localPicker?.dir&&loadLocal(localPicker.dir.Parent);
+$('local-home').onclick=()=>loadLocal(localPicker?.home||'');
+$('local-downloads').onclick=()=>loadLocal();
+$('local-all').onclick=()=>{
+ const p=localPicker;if(!p||p.adding)return;
+ if(p.selected.size===p.options.length)p.selected.clear();
+ else p.selected=new Set(p.options.map(o=>o.name));
+ updateLocal(p);
+};
+$('local-items').onkeydown=e=>{
+ const p=localPicker;if(!p||p.adding)return;
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a'){
+  e.preventDefault();p.selected=new Set(p.options.map(o=>o.name));updateLocal(p);return;
+ }
+ if(e.key==='Backspace'){e.preventDefault();$('local-up').click();return}
+ const nodes=[...$('local-items').querySelectorAll('.local-choice')],i=nodes.indexOf(e.target);
+ if(i<0||!['ArrowUp','ArrowDown','Home','End'].includes(e.key))return;
+ e.preventDefault();
+ const j=Math.max(0,Math.min(nodes.length-1,({ArrowUp:i-1,ArrowDown:i+1,Home:0,End:nodes.length-1})[e.key]));
+ nodes[j].focus();
+ if(e.shiftKey&&nodes[j].hasAttribute('aria-pressed')){
+  if(p.anchor===null)p.anchor=Math.max(0,p.options.findIndex(o=>o.control===nodes[i]));
+  chooseLocal(p,p.options.findIndex(o=>o.control===nodes[j]),e);
+ }
+};
+$('local-current').onclick=()=>addLocal(true);
+$('local-add').onclick=()=>addLocal();
+$('local-cancel').onclick=closeLocal;
+$('local-dialog').oncancel=e=>{e.preventDefault();closeLocal()};
 $('upload-add-files').onclick=()=>pickUploadFiles(false);
 $('upload-add-folder').onclick=()=>pickUploadFiles(true);
-for(const id of ['upload-file-input','upload-folder-input'])$(id).onchange=()=>{addUploadFiles(Array.from($(id).files||[]));$(id).value=''};
-$('upload-clear').onclick=()=>{if(!uploading&&!uploadCollecting){uploadItems=[];$('upload-error').textContent='';renderUpload()}};
-function closeUpload(){uploadGeneration++;uploadCollecting=false;$('upload-dialog').close();uploadItems=[];uploadTarget=null}
+$('upload-clear').onclick=()=>{if(!uploading&&!uploadCollecting){releaseLocal(uploadItems);uploadItems=[];$('upload-error').textContent='';renderUpload()}};
+function closeUpload(){
+ if(localPicker)closeLocal();
+ uploadGeneration++;uploadCollecting=false;releaseLocal(uploadItems);
+ $('upload-dialog').close();uploadItems=[];uploadTarget=null;
+}
 $('upload-cancel').onclick=()=>{if(uploading){uploadStop=true;renderUpload()}else closeUpload()};
-$('upload-dialog').oncancel=e=>{if(uploading)e.preventDefault();else{uploadGeneration++;uploadCollecting=false;uploadItems=[];uploadTarget=null}};
+$('upload-dialog').oncancel=e=>{e.preventDefault();if(!uploading)closeUpload()};
 const uploadDrop=$('upload-dropzone');
 uploadDrop.onclick=()=>$('upload-add-files').onclick();
 uploadDrop.onkeydown=e=>{if(e.target===uploadDrop&&(e.key==='Enter'||e.key===' ')){e.preventDefault();$('upload-add-files').onclick()}};
@@ -187,7 +395,16 @@ async function droppedUploadFiles(data){
  async function visit(entry,parent=''){
   const path=parent+entry.name;
   if(entry.isFile){const file=await new Promise((resolve,reject)=>entry.file(resolve,reject));result.push({file,path});if(result.length>1000)throw Error('Select up to 1,000 files per upload.');return}
-  if(entry.isDirectory){const reader=entry.createReader();for(;;){const batch=await new Promise((resolve,reject)=>reader.readEntries(resolve,reject));if(!batch.length)break;for(const child of batch)await visit(child,path+'/')}}
+  if(entry.isDirectory){
+   const reader=entry.createReader(),start=result.length;
+   for(;;){
+    const batch=await new Promise((resolve,reject)=>reader.readEntries(resolve,reject));
+    if(!batch.length)break;
+    for(const child of batch)await visit(child,path+'/');
+   }
+   if(result.length===start)result.push(emptyUploadFolder(path));
+   if(result.length>1000)throw Error('Select up to 1,000 files per upload.');
+  }
  }
  const entries=Array.from(data.items||[]).filter(item=>item.kind==='file').map(item=>item.webkitGetAsEntry?.()||item.getAsEntry?.());
  if(entries.length&&entries.every(Boolean)){for(const entry of entries)await visit(entry);return result}
@@ -196,42 +413,160 @@ async function droppedUploadFiles(data){
 uploadDrop.ondrop=async e=>{
  e.preventDefault();uploadDrop.classList.remove('drag-over');if(uploading||uploadCollecting)return;
  const generation=uploadGeneration;uploadCollecting=true;renderUpload();$('upload-error').textContent='Reading dropped files…';
- try{const files=await droppedUploadFiles(e.dataTransfer);if(generation!==uploadGeneration)return;uploadCollecting=false;addUploadFiles(files);if(!files.length)$('upload-error').textContent='No files found. Use Add files or Add folder to choose files. Empty folders are not uploaded.'}
+ try{const files=await droppedUploadFiles(e.dataTransfer);if(generation!==uploadGeneration)return;uploadCollecting=false;addUploadFiles(files);if(!files.length)$('upload-error').textContent='No files found. Use Add files or Add folder to choose files.'}
  catch(error){if(generation===uploadGeneration)$('upload-error').textContent='Could not add dropped files: '+error.message}
- finally{if(generation===uploadGeneration){uploadCollecting=false;renderUpload()}}
+ finally{if(generation===uploadGeneration){uploadCollecting=false;renderUpload();revealUploadReview()}}
 };
+function revealUploadReview(){
+ // Returning from the chooser must not put a second Enter on Upload.
+ const review=$('upload-review');
+ review.focus?.({preventScroll:true});
+ review.scrollIntoView?.({block:'start'});
+}
 $('upload-form').onsubmit=async e=>{
  e.preventDefault();if(uploading||uploadCollecting)return;
  if(!uploadItems.length||!uploadTarget){$('upload-error').textContent='Choose files and a destination before uploading. Close and reopen Upload if the destination is missing.';return}
  uploading=true;uploadStop=false;let queued=0;const errors=[];
  const target={...uploadTarget},items=uploadItems.slice();$('upload-error').textContent='';renderUpload();
- for(const item of items){
+ const markers=new Set(),reviewedSelection=selectionRevision;
+ // The draft is locked during submission. Update just the changing cell,
+ // so a full 1,000-item batch only renders the table on entry and exit.
+ for(const [index,item] of items.entries()){
   if(uploadStop)break;
-  item.status='Preparing…';renderUpload();
+  const status=$('upload-rows').children[index].children[3];
+  item.status='Preparing…';status.textContent=status.title=item.status;
   try{
-   if(item.localPath)await api('upload-local',{ProfileID:target.ProfileID,Bucket:target.Bucket,Key:target.Prefix+item.path,Path:item.localPath,ConnectionIdentity:target.ConnectionIdentity});
+   // Materialize each directory once, including the selected root. Do
+   // not queue children if the parent marker failed or the draft stopped.
+   const parts=item.path.split('/');
+   if(!item.folder)parts.pop();
+   let key=target.Prefix;
+   for(const segment of parts){
+    key+=segment+'/';
+    if(markers.has(key))continue;
+    if(uploadStop)break;
+    await api('upload-folder',{...target,Key:key});
+    markers.add(key);
+   }
+   if(uploadStop){item.status='Ready';break}
+   if(item.folder){item.status='Created';status.textContent=status.title=item.status;continue}
+   let transferID;
+   if(item.ticket)transferID=await api('upload-local',{...target,Key:target.Prefix+item.path,Ticket:item.ticket});
    else{
     const query=new URLSearchParams({profile:target.ProfileID,bucket:target.Bucket,key:target.Prefix+item.path,identity:target.ConnectionIdentity});
     const response=await fetch('/api/upload?'+query,{method:'POST',headers:{Authorization:'Bearer '+session,'Content-Type':'application/octet-stream'},body:item.file});
     if(!response.ok)throw Error((await response.text()).trim()||'Upload could not be prepared');
-    await response.json();
+    transferID=await response.json();
    }
+   if(transferID&&!['completed','cancelled','failed'].includes(transferStates.get(transferID)))uploadSelections.set(transferID,reviewedSelection);
    item.status='Queued';queued++;
   }catch(error){item.status='Failed';errors.push(item.path+': '+error.message)}
-  renderUpload();
+  status.textContent=status.title=item.status;
  }
- uploading=false;uploadItems=uploadItems.filter(item=>item.status!=='Queued');renderUpload();
+ uploading=false;uploadItems=uploadItems.filter(item=>item.status!=='Queued'&&item.status!=='Created');renderUpload();
  if(!uploadItems.length)closeUpload();
  else $('upload-error').textContent=(uploadStop?'Stopped adding uploads. Already queued transfers continue in Tasks.\n':'')+errors.join('\n');
  // Finalize this draft before awaiting status refresh: the user can now open a
  // different draft, which this completed operation must never close or modify.
  const finishedGeneration=uploadGeneration;
  if(queued){message(queued+' '+(queued===1?'upload':'uploads')+' queued');try{await transfers()}catch(error){if(uploadGeneration===finishedGeneration)message('Uploads were queued, but transfer status could not be refreshed: '+error.message)}}
+ // Queued files refresh on completion. Only a marker-only operation needs
+ // an independent refresh. Otherwise a second request can undo a new choice.
+ if(markers.size&&!queued&&uploadGeneration===finishedGeneration&&currentListing()&&target.ProfileID===profile&&target.Bucket===bucket&&target.Prefix===prefix&&target.ConnectionIdentity===listingContext.ConnectionIdentity){
+  try{const hint=await refreshAfterUpload(reviewedSelection===selectionRevision);if(!errors.length)message('Folder upload completed. '+hint)}
+  catch(e){message('Folder listing refresh failed: '+e.message)}
+ }
 };
-$('download').onclick=action(async()=>{const files=selectedFiles(),target=listingContext;if(!files.length)throw Error('Select files first');await saveDownload(files.map(o=>({ProfileID:target.ProfileID,Bucket:target.Bucket,Key:o.Key,ConnectionIdentity:target.ConnectionIdentity}))) });
-let savingDownload=false,saveTransfer=null,saveDirectory=null,saveGeneration=0,saveFolderRequest=0,saveFolderPending=false;
+async function refreshAfterUpload(resetSelection){
+ // Don't replace multiple loaded pages with the first page, or supersede
+ // a Load more request. New keys can also push a newer selection off page one.
+ if(listingState==='loading'||listingContext?.Appended||(next&&selectedKeys.size&&!resetSelection)){
+  if(resetSelection)clearSelection();
+  return 'Refresh to see uploaded items. Your current pages are still loaded.';
+ }
+ return await browse(false,{quiet:true,resetSelection,afterUpload:true})?'':'Refresh to see uploaded items.';
+}
+function cancelFolderScan(){
+ if(!folderScan)return;
+ const status=folderScan.status;
+ folderScan=null;
+ if($('message').textContent===status)message('Folder listing cancelled.');
+}
+async function downloadSelection(wholeBucket=false){
+ if(!currentListing())throw Error('Refresh the bucket before downloading.');
+ const target=listingContext,base=wholeBucket?'':target.Prefix;
+ const chosen=wholeBucket?[{Key:'',Folder:true}]:selectedObjects();
+ if(!chosen.length)throw Error('Select files or folders first');
+ if(savingDownload||$('save-dialog').open)return;
+ const generation=++saveGeneration,entries=[],locations=new Map();
+ if(!wholeBucket)selectionRevision++;
+ const scan={status:''};
+ folderScan=scan;
+ const valid=()=>folderScan===scan&&saveGeneration===generation&&currentListing(target)&&
+  listingContext?.ConnectionIdentity===target.ConnectionIdentity&&
+  !$('upload-dialog').open&&!document.querySelector?.('dialog[open]')&&
+  (wholeBucket||(chosen.length===selectedKeys.size&&chosen.every(o=>selectedKeys.has(o.Key))));
+ const connection={ProfileID:target.ProfileID,Bucket:target.Bucket,ConnectionIdentity:target.ConnectionIdentity};
+ const tree=chosen.some(o=>o.Folder);
+ function add(entry){
+  const relative=entry.Key.slice(base.length);
+  if(!entry.Key.startsWith(base)||!relative)throw Error('Folder listing changed. Refresh and try again.');
+  // Never silently merge distinct remote keys on a case-insensitive disk.
+  const parts=relative.split('/');
+  if(entry.Folder)parts.pop();
+  let path='';
+  for(let i=0;i<parts.length;i++){
+   path+=parts[i];
+   const dir=i<parts.length-1||!!entry.Folder;
+   const slot=path.toLowerCase(),known=locations.get(slot);
+   if(known&&(!dir||known!==path+'/'))throw Error('Conflicting local paths for '+relative+'. Download the items separately.');
+   locations.set(slot,path+(dir?'/':''));
+   path+='/';
+  }
+  entries.push({...connection,Key:entry.Key,...(tree?{Relative:relative,Folder:!!entry.Folder}:{})});
+ }
+ try{
+  for(const row of chosen){
+   if(!row.Folder){add(row);continue}
+   const seen=new Set();
+   let token='';
+   do{
+    if(seen.has(token))throw Error('Repeated folder listing page. Refresh and try again.');
+    seen.add(token);
+    scan.status='Listing '+(row.Key||target.Bucket)+' for download · '+entries.length+' found · Esc to cancel';
+    message(scan.status);
+    const page=await api('download-list',{...connection,Prefix:row.Key,Token:token,...(wholeBucket?{WholeBucket:true}:{})});
+    if(!valid())return;
+    if(page.ConnectionIdentity!==target.ConnectionIdentity)throw Error('Connection changed. Refresh and try again.');
+    for(const entry of page.Objects){
+     if(!entry.Key.startsWith(row.Key))throw Error('Storage returned a key outside the selected folder.');
+     add(entry);
+    }
+    token=page.Next;
+   }while(token);
+  }
+  if(!valid())return;
+ }catch(error){
+  if(valid())throw error;
+  return;
+ }finally{
+  if(folderScan===scan){
+   if(!valid())cancelFolderScan();
+   folderScan=null;
+  }
+ }
+ if(!entries.length)throw Error(wholeBucket?'This bucket is empty.':'The folder is no longer present. Refresh and try again.');
+ if(tree)message('Choose where to save the selected folders and files.');
+ await saveDownload(entries,wholeBucket?target.Bucket:'');
+}
+$('download').onclick=action(downloadSelection);
+let savingDownload=false,saveStop=false,saveTransfer=null,saveDirectory=null,saveGeneration=0,saveFolderRequest=0,saveFolderPending=false;
 function updateSaveControls(){
- $('save-confirm').disabled=savingDownload||saveFolderPending;$('save-cancel').disabled=savingDownload;
+ $('save-name').disabled=savingDownload;
+ $('save-confirm').disabled=savingDownload||saveFolderPending;
+ $('save-cancel').disabled=savingDownload&&(saveStop||!saveTransfer||saveTransfer.length<=1);
+ $('save-cancel').textContent=savingDownload&&saveTransfer?.length>1?(saveStop?'Stopping…':'Stop adding downloads'):'Cancel';
+ if(!savingDownload)$('save-progress').textContent='';
  $('save-home').disabled=savingDownload;$('save-up').disabled=savingDownload||!saveDirectory;$('save-go').disabled=savingDownload;$('save-path').disabled=savingDownload;
  for(const folder of $('save-folders').children)folder.disabled=savingDownload||saveFolderPending;
 }
@@ -248,33 +583,67 @@ async function loadSaveFolder(path=''){
  }catch(e){if(isCurrent())$('save-error').textContent=e.message}
  finally{if(isCurrent()){saveFolderPending=false;updateSaveControls()}}
 }
-async function saveDownload(t){
- if(savingDownload)return;saveGeneration++;invalidateSaveFolder();saveTransfer=Array.isArray(t)?t:[t];$('save-path').value='';$('save-name').value=saveTransfer[0].Key.split('/').pop();$('save-name-label').hidden=saveTransfer.length>1;$('save-name').required=saveTransfer.length===1;$('save-summary').textContent=saveTransfer.length>1?'Save '+saveTransfer.length+' files to the chosen folder, keeping their filenames: '+saveTransfer.map(t=>t.Key).join(', '):'';$('save-error').textContent='';$('save-dialog').showModal();
+function describeDownload(){
+ const tree=saveTransfer.some(t=>t.Relative),batch=tree||saveTransfer.length>1;
+ $('save-name-label').hidden=batch;
+ $('save-name').required=!batch;
+ $('save-name').value=batch?'':saveTransfer[0].Key.split('/').pop();
+ const names=saveTransfer.slice(0,8).map(t=>t.Relative||t.Key).join(', ')+(saveTransfer.length>8?' …':'');
+ const files=saveTransfer.filter(t=>!t.Folder).length;
+ $('save-summary').textContent=!batch?'':tree?
+  (saveBucket?'All files in '+saveBucket+' · ':'')+'Keep folder structure · '+files+' files · '+(saveTransfer.length-files)+' folder markers · '+names:
+  'Save '+files+' files to the chosen folder, keeping their filenames: '+names;
+}
+let saveBucket='';
+async function saveDownload(t,allFrom=''){
+ if(savingDownload)return;
+ saveBucket=allFrom;
+ saveGeneration++;invalidateSaveFolder();saveTransfer=Array.isArray(t)?t:[t];
+ $('save-path').value='';describeDownload();
+ $('save-error').textContent='';$('save-dialog').showModal();
  await loadSaveFolder();
 }
 $('save-home').onclick=()=>loadSaveFolder(saveDirectory?.Home||'');
 $('save-up').onclick=()=>{if(saveDirectory)return loadSaveFolder(saveDirectory.Parent||'')};
 $('save-go').onclick=()=>loadSaveFolder($('save-path').value);
 $('save-path').oninput=()=>{if(!savingDownload){invalidateSaveFolder();$('save-error').textContent=''}};
-$('save-cancel').onclick=()=>{if(!savingDownload)closeSaveDownload()};
-$('save-dialog').oncancel=e=>{if(savingDownload)e.preventDefault();else{saveGeneration++;invalidateSaveFolder();saveTransfer=null}};
+function stopAddingDownloads(){saveStop=true;updateSaveControls()}
+$('save-cancel').onclick=()=>{if(savingDownload)stopAddingDownloads();else closeSaveDownload()};
+$('save-dialog').oncancel=e=>{if(savingDownload){e.preventDefault();stopAddingDownloads()}else{saveGeneration++;invalidateSaveFolder();saveTransfer=null}};
 $('save-form').onsubmit=async e=>{
  e.preventDefault();if(savingDownload||saveFolderPending||!saveTransfer?.length||!$('save-dialog').open)return;
  const batch=saveTransfer.length>1,directory=$('save-path').value;
- const names=saveTransfer.map(t=>batch?t.Key.split('/').pop():$('save-name').value);
+ const names=saveTransfer.map(t=>t.Relative||(batch?t.Key.split('/').pop():$('save-name').value));
  if(new Set(names).size!==names.length){$('save-error').textContent='Some selected files have the same filename. Download those separately to choose different names.';return}
- savingDownload=true;updateSaveControls();
- const remaining=[],errors=[];let queued=0;
+ saveStop=false;savingDownload=true;updateSaveControls();$('save-error').textContent='';
+ const remaining=[],errors=[];let queued=0,folders=0;
  try{for(let i=0;i<saveTransfer.length;i++){
-  const t=saveTransfer[i],request={ProfileID:t.ProfileID,Bucket:t.Bucket,Key:t.Key,ConnectionIdentity:t.ConnectionIdentity,Path:directory,Name:names[i],Overwrite:false};
-  try{let result=await api('download',request);if(result.NeedsOverwrite){if(!confirm('Replace the existing file?\n'+result.Path)){remaining.push(t);continue}await api('download',{...request,Overwrite:true})}queued++}
+  if(saveStop){for(const item of saveTransfer.slice(i))remaining.push(item);break}
+  if(batch)$('save-progress').textContent='Preparing '+(i+1)+' of '+saveTransfer.length;
+  const t=saveTransfer[i],request={ProfileID:t.ProfileID,Bucket:t.Bucket,Key:t.Key,ConnectionIdentity:t.ConnectionIdentity,Path:directory,Overwrite:false};
+  if(t.Relative)request.Relative=t.Relative;else request.Name=names[i];
+  try{
+   const result=await api('download',request);
+   if(result.NeedsOverwrite){
+    if(saveStop||!await askQuestion('Replace the existing file?',result.Path,'Replace','Skip',batch?stopAddingDownloads:null)){remaining.push(t);continue}
+    await api('download',{...request,Overwrite:true});
+   }
+   if(t.Folder)folders++;else queued++;
+  }
   catch(e){remaining.push(t);errors.push(t.Key+': '+e.message)}
  }
- saveTransfer=remaining;
+ saveTransfer=remaining;saveBucket='';
  if(!remaining.length)closeSaveDownload();
- else{$('save-error').textContent=errors.length?errors.join(' · '):'Existing files were skipped. Cancel or choose another destination.';$('save-name-label').hidden=remaining.length>1;$('save-name').required=remaining.length===1;if(remaining.length===1)$('save-name').value=remaining[0].Key.split('/').pop();$('save-summary').textContent=remaining.length+' files remaining: '+remaining.map(t=>t.Key).join(', ')}
- message(queued+' download'+(queued===1?'':'s')+' queued'+(errors.length?' · Failed to queue: '+errors.join(' · '):''));await transfers();
- }finally{savingDownload=false;updateSaveControls()}
+ else{
+  if(batch)describeDownload();
+  if(saveStop)errors.unshift('Stopped adding downloads. Already queued transfers continue in Tasks.');
+  $('save-error').textContent=errors.length?errors.join(' · '):'Existing files were skipped. Cancel or choose another destination.';
+ }
+ message(queued+' download'+(queued===1?'':'s')+' queued'+(folders?' · '+folders+' folders prepared':'')+(errors.length?' · '+errors.join(' · '):''));await transfers();
+ }finally{
+  savingDownload=false;updateSaveControls();
+  if($('save-dialog').open)$($('save-name-label').hidden?'save-path':'save-name').focus?.();
+ }
 };
 
 
@@ -308,25 +677,36 @@ async function transfers(){
    entry.row.dataset.status=t.Status;
    entry.name.textContent=t.Key.split('/').pop()||t.Key;entry.name.title=t.Key;
    const awaiting=t.Status==='running'&&total>0&&done>=total;
-   entry.status.textContent=awaiting?'Awaiting confirmation':({running:'In progress',queued:'Queued',completed:'Completed',failed:'Failed',cancelled:'Cancelled'})[t.Status]||t.Status;
+   const labels={running:'In progress',queued:'Queued',stopping:'Stopping…',stopped:'Stopped',cancelling:'Cancelling…',completed:'Completed',failed:'Failed',cancelled:'Cancelled'};
+   entry.status.textContent=awaiting?'Awaiting confirmation':labels[t.Status]||t.Status;
    entry.context.textContent=direction+' · '+(owner?owner.Name+' · ':'')+t.Bucket+'/'+t.Key;
    entry.progress.max=total||1;entry.progress.setAttribute('aria-label',direction+' '+t.Key);
    // Unknown totals stay indeterminate; retries can reset byte counts.
    if(total||t.Status==='completed')entry.progress.value=total?done:1;
    else if(entry.progress.removeAttribute)entry.progress.removeAttribute('value');
-   entry.progress.hidden=t.Status==='completed';
+   entry.progress.hidden=t.Status==='completed'||(t.Status==='stopped'&&!total);
    entry.metrics.textContent=awaiting?(t.Direction==='upload'?formatBytes(done)+(t.Acknowledged?' acknowledged · awaiting storage confirmation':' read · awaiting storage confirmation'):formatBytes(done)+' received · awaiting completion'):total?formatBytes(done)+' of '+formatBytes(total)+' · '+Math.floor(done/total*100)+'%':formatBytes(done)+' transferred';
    entry.progress.setAttribute('aria-valuetext',awaiting?(t.Direction==='upload'?formatBytes(done)+(t.Acknowledged?' acknowledged by storage; upload still in progress':' source bytes read; upload still in progress'):formatBytes(done)+' received; download still in progress'):entry.metrics.textContent);
    entry.error.textContent=t.Error||'';entry.error.hidden=!t.Error;
    entry.timestamp.textContent=t.CreatedAt&&!t.CreatedAt.startsWith('0001-')?'Queued '+new Date(t.CreatedAt).toLocaleString():'';
-   const saved=t.SavedPath?'Saved to '+t.SavedPath+(t.SavedAt&&!t.SavedAt.startsWith('0001-')?' · '+new Date(t.SavedAt).toLocaleString():''):'';
-   const noticeText=[saved,t.SaveError?'Save failed: '+t.SaveError:'',t.CleanupError||'',['failed','cancelled'].includes(t.Status)?(t.Resumable?'Retry resumes verified completed parts.':'Retry restarts this transfer from the beginning.'):'',Number(t.ResumedBytes)>0?'Reused '+formatBytes(t.ResumedBytes)+' of verified progress':''].filter(Boolean).join(' — ');
+   const saved=t.SavedPath?(t.OpenCopy?'Temporary copy at ':'Saved to ')+t.SavedPath+(t.SavedAt&&!t.SavedAt.startsWith('0001-')?' · '+new Date(t.SavedAt).toLocaleString():''):'';
+   const resumeAction=t.Status==='stopped'?'Start':['failed','cancelled'].includes(t.Status)?'Retry':'';
+   const resumeTip=resumeAction?(t.Resumable?resumeAction+' resumes verified completed parts.':resumeAction+' restarts this transfer from the beginning.'):'';
+   const noticeText=[saved,t.SaveError?'Save failed: '+t.SaveError:'',t.CleanupError||'',resumeTip,Number(t.ResumedBytes)>0?'Reused '+formatBytes(t.ResumedBytes)+' of verified progress':''].filter(Boolean).join(' — ');
    if(entry.notice.textContent!==noticeText)entry.notice.textContent=noticeText;
    entry.notice.className='transfer-notice'+(t.SaveError||t.CleanupError?' transfer-save-error':'');
    entry.notice.hidden=!entry.notice.textContent;
    if(entry.statusValue!==t.Status){
     entry.controls.replaceChildren();
-    if(t.Status==='running'||t.Status==='queued'){const cancel=button('Cancel',()=>api('cancel',{ID:t.ID}));cancel.setAttribute('aria-label','Cancel '+direction.toLowerCase()+' of '+t.Key);entry.controls.append(cancel)}
+    if(['running','queued','stopping'].includes(t.Status)){const cancel=button('Cancel',()=>api('cancel',{ID:t.ID}));cancel.setAttribute('aria-label','Cancel '+direction.toLowerCase()+' of '+t.Key);entry.controls.append(cancel)}
+    if(t.Status==='stopped'){
+     const start=button('Start',async()=>{
+      const result=await api('transfer-control',{Mode:'start',IDs:[t.ID]});
+      await transfers();
+      if(result.Errors?.length)message('Start failed: '+result.Errors.join(' · '));
+     });
+     start.setAttribute('aria-label','Start '+direction.toLowerCase()+' of '+t.Key);entry.controls.append(start);
+    }
     if(t.Status==='failed'||t.Status==='cancelled'){const retry=button('Retry',()=>api('retry',{ID:t.ID}));retry.setAttribute('aria-label','Retry '+direction.toLowerCase()+' of '+t.Key);entry.controls.append(retry)}
     entry.statusValue=t.Status;
    }
@@ -337,21 +717,27 @@ async function transfers(){
   if(revealTransfers&&$('transfer-panel'))$('transfer-panel').open=true;
   // Keep recovery and live work above history, moving existing nodes only when order changes.
   const needsAttention=t=>t.Status==='failed'||t.SaveError||t.CleanupError;
-  const rank=t=>needsAttention(t)?0:['running','queued'].includes(t.Status)?1:t.Status==='cancelled'?2:3;
+  const isActive=t=>['running','queued','stopping','cancelling'].includes(t.Status);
+  const rank=t=>needsAttention(t)?0:isActive(t)?1:['stopped','cancelled'].includes(t.Status)?2:3;
   const ordered=list.slice().sort((a,b)=>rank(a)-rank(b)),order=JSON.stringify(ordered.map(t=>t.ID));
   if(order!==transferOrder){
    for(const t of ordered)$('transfers').append(transferRows.get(t.ID).row);
    focused?.focus?.({preventScroll:true});transferOrder=order;
   }
-  const summary=$('transfer-summary'),active=list.filter(t=>['running','queued'].includes(t.Status)).length,attention=list.filter(needsAttention).length,cancelled=list.filter(t=>t.Status==='cancelled').length;
-  if(summary)summary.textContent=list.length?[active+' active',attention+' need attention',...(cancelled?[cancelled+' cancelled']:[]),list.filter(t=>t.Status==='completed').length+' completed'].join(' · '):'No transfers yet';
+  const summary=$('transfer-summary'),active=list.filter(isActive).length,attention=list.filter(needsAttention).length;
+  const stopped=list.filter(t=>t.Status==='stopped').length,cancelled=list.filter(t=>t.Status==='cancelled').length;
+  if(summary)summary.textContent=list.length?[active+' active',...(stopped?[stopped+' stopped']:[]),attention+' need attention',...(cancelled?[cancelled+' cancelled']:[]),list.filter(t=>t.Status==='completed').length+' completed'].join(' · '):'No transfers yet';
   if(!list.length)$('transfers').textContent='Upload or download a file to see progress here.';
   workspaceUI?.updateTasks(list,revealTransfers,focused);
   const changed=list.filter(t=>['completed','failed','cancelled'].includes(t.Status)&&transferStates.get(t.ID)!==t.Status);
   for(const t of list)transferStates.set(t.ID,t.Status);
   let refreshError='';
-  if(changed.some(t=>t.Status==='completed'&&t.ProfileID===profile&&t.Bucket===bucket&&t.Key.startsWith(prefix))){
-   try{await browse(false,{quiet:true,preserveSelection:true})}catch(e){refreshError='Listing refresh failed: '+e.message}
+  const finished=changed.filter(t=>t.Status==='completed'&&t.Direction==='upload'&&t.ProfileID===profile&&t.Bucket===bucket&&t.Key.startsWith(prefix)&&(!t.ConnectionIdentity||t.ConnectionIdentity===listingContext?.ConnectionIdentity));
+  // Refresh the rows on late completion, but never clear a newer selection.
+  const resetSelection=finished.some(t=>uploadSelections.get(t.ID)===selectionRevision);
+  for(const t of changed)uploadSelections.delete(t.ID);
+  if(finished.length){
+   try{refreshError=await refreshAfterUpload(resetSelection)}catch(e){refreshError='Listing refresh failed: '+e.message}
   }
   if(changed.length){
    const summaries=changed.map(t=>{const verb=t.Direction==='upload'?'Upload':'Download';return verb+' '+(t.Status==='completed'?(t.Direction==='download'?'saved':'completed'):t.Status)+': '+t.Key+(t.Status==='failed'?' — '+(t.Error||'Unknown error'):'')});
@@ -367,7 +753,15 @@ async function transfers(){
 setInterval(transfers,1000);
 
 
-function selectedFiles(){return currentListing()?objects.filter(o=>!o.Folder&&selectedKeys.has(o.Key)):[]}
+function selectedObjects(){return currentListing()?objects.filter(o=>selectedKeys.has(o.Key)):[]}
+function selectedFiles(){return selectedObjects().filter(o=>!o.Folder)}
+function selectionSummaryText(entries){
+ const files=entries.filter(o=>!o.Folder), folders=entries.length-files.length;
+ const counts=[];
+ if(files.length)counts.push(files.length+' file'+(files.length===1?'':'s'));
+ if(folders)counts.push(folders+' folder'+(folders===1?'':'s'));
+ return counts.length?counts.join(' and ')+' selected':'No file selected';
+}
 // Preserve the exact key for copy/paste and for all operations. Mark the
 // boundaries of unusual keys so whitespace cannot disappear in review.
 function renderKey(element,key){
@@ -379,13 +773,17 @@ function renderKey(element,key){
 }
 let selectionInspector=null,selectionSummary=null,selectionMetadata=null;
 function updateSelection(){
- const files=selectedFiles();selected=files.length===1?files[0]:null;
- $('selection-count').textContent=files.length?files.length+' file'+(files.length===1?'':'s')+' selected':'No file selected';
- $('download').disabled=!files.length;$('delete').disabled=!files.length||deleting;
+ const entries=selectedObjects(),files=entries.filter(o=>!o.Folder);
+ selected=entries.length===1?entries[0]:null;
+ $('selection-count').textContent=selectionSummaryText(entries);
+ $('download').disabled=!entries.length;
+ $('delete').disabled=deleting||!entries.length||(entries.length>1&&entries.length!==files.length);
  if(selected){
   if(!selectionInspector){selectionInspector=document.createElement('details');selectionInspector.open=true;selectionInspector.className='selection-inspector';selectionSummary=document.createElement('summary');selectionSummary.className='selection-summary';selectionMetadata=document.createElement('dl');selectionMetadata.className='selection-metadata';selectionInspector.append(selectionSummary);selectionInspector.append(selectionMetadata)}
-  selectionSummary.textContent='Selected: '+selected.Key+' · '+(selected.Size<1024?selected.Size+' bytes':formatBytes(selected.Size));selectionSummary.title=selected.Key;
-  const metadata=[['Object key',selected.Key],['Bucket',listingContext.Bucket],['Size',selected.Size.toLocaleString()+' bytes'],['ETag',selected.ETag||'Not provided'],['Storage class',selected.StorageClass||'Not provided']];
+  selectionSummary.textContent='Selected: '+selected.Key+' · '+(selected.Folder?'Folder':selected.Size<1024?selected.Size+' bytes':formatBytes(selected.Size));selectionSummary.title=selected.Key;
+  const metadata=[['Object key',selected.Key],['Bucket',listingContext.Bucket]];
+  if(!selected.Folder)metadata.push(['Size',selected.Size.toLocaleString()+' bytes'],['ETag',selected.ETag||'Not provided'],['Storage class',selected.StorageClass||'—']);
+  if(selected.Modified)metadata.push(['Last modified',new Date(selected.Modified).toLocaleString()]);
   selectionMetadata.replaceChildren();
   for(const [label,value] of metadata){
    const term=document.createElement('dt'),description=document.createElement('dd');
@@ -395,14 +793,31 @@ function updateSelection(){
    selectionMetadata.append(term);selectionMetadata.append(description);
   }
   if($('details').children[0]!==selectionInspector)$('details').replaceChildren(selectionInspector);
- }else $('details').textContent=files.length?files.length+' files selected · '+files.reduce((n,o)=>n+o.Size,0).toLocaleString()+' bytes':'Select an object to inspect its details.';
- for(let i=0;i<$('objects').children.length;i++){const row=$('objects').children[i],chosen=!!objects[i]&&!objects[i].Folder&&selectedKeys.has(objects[i].Key);if(row.children[0]?.children[0]?.type==='checkbox')row.children[0].children[0].checked=chosen;row.classList[chosen?'add':'remove']('selected');row.setAttribute('aria-selected',String(chosen))}
- const selectable=currentListing()?objects.filter(o=>!o.Folder).length:0;$('select-all').checked=selectable>0&&files.length===selectable;$('select-all').indeterminate=files.length>0&&files.length<selectable;$('select-all').disabled=!selectable;
+ }else $('details').textContent=entries.length?selectionSummaryText(entries)+(files.length?' · '+files.reduce((n,o)=>n+o.Size,0).toLocaleString()+' bytes':''):'Select an object to inspect its details.';
+ const cursor=objects.findIndex(o=>o.Key===activeKey);
+ for(let i=0;i<$('objects').children.length;i++){
+  const row=$('objects').children[i],chosen=!!objects[i]&&selectedKeys.has(objects[i].Key);
+  if(row.children[0]?.children[0]?.type==='checkbox')row.children[0].children[0].checked=chosen;
+  row.classList[chosen?'add':'remove']('selected');
+  row.setAttribute('aria-selected',String(chosen));
+  row.tabIndex=i===Math.max(0,cursor)?0:-1;
+ }
+ const count=currentListing()?objects.length:0;
+ $('select-all').checked=count>0&&entries.length===count;
+ $('select-all').indeterminate=entries.length>0&&entries.length<count;
+ $('select-all').disabled=!count;
  workspaceUI?.update();
+ workspaceUI?.inspectSelection?.();
 }
-function clearSelection(){selectedKeys.clear();updateSelection()}clearSelection();
-$('select-all').onclick=()=>{if(!currentListing())return;const files=objects.filter(o=>!o.Folder);if(files.length&&files.every(o=>selectedKeys.has(o.Key)))selectedKeys.clear();else for(const o of files)selectedKeys.add(o.Key);updateSelection()};
-
+function clearSelection(){selectionRevision++;selectedKeys.clear();updateSelection()}
+function selectLoaded(invert=false){
+ if(!currentListing())return;
+ selectionRevision++;
+ selectedKeys=new Set(objects.filter(o=>!invert||!selectedKeys.has(o.Key)).map(o=>o.Key));
+ updateSelection();
+}
+$('select-all').onclick=()=>{if(objects.length&&selectedObjects().length===objects.length)clearSelection();else selectLoaded()};
+clearSelection();
 let bucketTarget=null,bucketCreating=false;
 function validBucketName(name){return /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(name)&&!name.includes('..')&&!/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/.test(name)&&!['xn--','sthree-','amzn-s3-demo-'].some(v=>name.startsWith(v))&&!['-s3alias','--ol-s3','.mrap','--x-s3','--table-s3','-an'].some(v=>name.endsWith(v))}
 function updateBucketForm(){
@@ -432,7 +847,46 @@ $('bucket-form').onsubmit=async e=>{
  finally{bucketCreating=false;updateBucketForm()}
 };
 
-$('new-folder').onclick=action(async()=>{if(!bucket)throw Error('Choose a bucket first');const target={ProfileID:profile,Bucket:bucket,Prefix:prefix};const name=prompt('Create a folder in '+bucket+'/'+prefix+'\nFolder name:');if(name===null)return;const created=await api('create-folder',{...target,Key:name});if(profile===target.ProfileID&&bucket===target.Bucket&&prefix===target.Prefix)await browse();message('Created folder: '+created)});
+let folderTarget=null,creatingFolder=false;
+function updateFolderForm(){
+ const name=$('folder-name').value.trim();
+ const invalid=name==='.'||name==='..'||/[\/\\\r\n\t]/.test(name);
+ $('folder-error').textContent=invalid?'Enter a folder name without slashes or control characters.':'';
+ $('folder-create').disabled=creatingFolder||!name||invalid;
+ $('folder-cancel').disabled=$('folder-name').disabled=creatingFolder;
+ $('folder-create').textContent=creatingFolder?'Creating…':'Create folder';
+}
+$('new-folder').onclick=action(async()=>{
+ if(!currentListing())throw Error('Refresh the bucket before creating a folder');
+ if(creatingFolder||$('folder-dialog').open)return;
+ folderTarget=listingContext;
+ $('folder-name').value='';$('folder-error').textContent='';
+ $('folder-context').textContent='Create in s3://'+bucket+'/'+prefix;
+ updateFolderForm();$('folder-dialog').showModal();$('folder-name').focus?.();
+});
+$('folder-name').oninput=updateFolderForm;
+$('folder-cancel').onclick=()=>{if(!creatingFolder){folderTarget=null;$('folder-dialog').close()}};
+$('folder-dialog').oncancel=e=>{if(creatingFolder)e.preventDefault();else folderTarget=null};
+$('folder-form').onsubmit=async e=>{
+ e.preventDefault();updateFolderForm();
+ if(!folderTarget||$('folder-create').disabled)return;
+ const target=folderTarget;
+ creatingFolder=true;updateFolderForm();
+ try{
+  const created=await api('create-folder',{ProfileID:target.ProfileID,Bucket:target.Bucket,Prefix:target.Prefix,
+   ConnectionIdentity:target.ConnectionIdentity,Key:$('folder-name').value.trim()});
+  folderTarget=null;$('folder-dialog').close();
+  if(currentListing(target)&&listingContext?.ConnectionIdentity===target.ConnectionIdentity)await browse();
+  message('Created folder: '+created);
+ }catch(error){
+  if(folderTarget)$('folder-error').textContent=error.message;
+  else message('Folder created. Refresh failed: '+error.message);
+ }finally{
+  const error=$('folder-error').textContent;
+  creatingFolder=false;updateFolderForm();
+  if(error)$('folder-error').textContent=error;
+ }
+};
 
 let deleteState=null,deleteRequest=0,deleteExecuting=false;
 function deletionCount(value,noun){return value+' '+noun+(value===1?'':'s')}
@@ -485,11 +939,18 @@ function prepareDeleteDialog(state){
 $('delete-confirmation').oninput=updateDeleteConfirmation;$('delete-cancel').onclick=closeDeleteDialog;
 $('delete-dialog').oncancel=e=>{if(deleteExecuting)e.preventDefault();else{deleteRequest++;deleteState=null}};
 $('delete').onclick=action(async()=>{
- if(deleting||deleteExecuting)return;const files=selectedFiles();if(!files.length)throw Error('Select files first');
+ if(deleting||deleteExecuting)return;
+ const chosen=selectedObjects();
+ if(chosen.length===1&&chosen[0].Folder)return previewDelete('folder',profile,bucket,chosen[0].Key,listingContext.ConnectionIdentity);
+ if(chosen.some(o=>o.Folder))throw Error('Review one folder at a time before deleting.');
+ const files=selectedFiles();if(!files.length)throw Error('Select files first');
  const target=listingContext;prepareDeleteDialog({kind:'files',target,files:files.map(o=>Object.freeze({...o})),connection:connectionProfiles.find(p=>p.ID===target.ProfileID)?.Name||'Selected connection',confirmation:'delete',ready:true});
 });
-async function previewDelete(kind,owner,name,folder=''){
- if(deleteExecuting)return;const target=Object.freeze({ProfileID:owner,Bucket:name,Prefix:folder,Kind:kind}),state={kind,target,connection:connectionProfiles.find(p=>p.ID===owner)?.Name||'Selected connection',confirmation:kind==='folder'?'permanently delete':name,ready:false};
+async function previewDelete(kind,owner,name,folder,identity){
+ if(deleteExecuting)return;
+ if(!identity)throw Error('Refresh the connection before reviewing deletion');
+ const target=Object.freeze({ProfileID:owner,Bucket:name,Prefix:folder,Kind:kind,ConnectionIdentity:identity});
+ const state={kind,target,connection:connectionProfiles.find(p=>p.ID===owner)?.Name||'Selected connection',confirmation:kind==='folder'?'permanently delete':name,ready:false};
  prepareDeleteDialog(state);const request=deleteRequest;
  try{
   const plan=await api('preview-delete',target);if(request!==deleteRequest||deleteState!==state)return;
@@ -499,7 +960,7 @@ async function previewDelete(kind,owner,name,folder=''){
   renderDeleteRows((plan.Keys||[]).map(key=>({key,type:key.endsWith('/')?'Folder':'Object / version',size:'—'})));deletePrompt(state);updateDeleteConfirmation();
  }catch(e){if(request!==deleteRequest||deleteState!==state)return;$('delete-error').textContent=e.message;$('delete-summary').textContent='Nothing has been deleted.';$('delete-review').hidden=false;updateDeleteConfirmation()}
 }
-$('delete-review').onclick=action(async()=>{const state=deleteState;if(!state)return;if(state.kind==='files'){if(state.files.length)prepareDeleteDialog({...state,ready:true})}else await previewDelete(state.kind,state.target.ProfileID,state.target.Bucket,state.target.Prefix)});
+$('delete-review').onclick=action(async()=>{const state=deleteState;if(!state)return;if(state.kind==='files'){if(state.files.length)prepareDeleteDialog({...state,ready:true})}else await previewDelete(state.kind,state.target.ProfileID,state.target.Bucket,state.target.Prefix,state.target.ConnectionIdentity)});
 async function deleteSelectedFiles(state){
  const failed=[];let deleted=0,refreshWarning='';
  for(const o of state.files){$('delete-summary').textContent='Deleting objects… '+(deleted+failed.length)+' of '+state.files.length+' processed';try{await api('delete-file',{ProfileID:state.target.ProfileID,Bucket:state.target.Bucket,Key:o.Key,ETag:o.ETag,ConnectionIdentity:state.target.ConnectionIdentity});deleted++}catch(e){failed.push({key:o.Key,error:e.message})}}
@@ -552,23 +1013,102 @@ function renderBreadcrumbs(){
  workspaceUI?.revealLocation({navigation:true});
 }
 
+function focusObject(index){
+ const row=$('objects').children[index];
+ row?.focus?.({preventScroll:true});
+ row?.scrollIntoView?.({block:'nearest'});
+}
+function chooseObject(index,{ctrlKey=false,metaKey=false,shiftKey=false}={},focus=true){
+ if(!currentListing()||!objects[index])return;
+ selectionRevision++;
+ const key=objects[index].Key,toggle=ctrlKey||metaKey;
+ if(shiftKey){
+  let start=objects.findIndex(o=>o.Key===rangeAnchor);
+  if(start<0){start=Math.max(0,objects.findIndex(o=>o.Key===activeKey));rangeAnchor=objects[start].Key}
+  if(!toggle)selectedKeys.clear();
+  for(let i=Math.min(start,index);i<=Math.max(start,index);i++)selectedKeys.add(objects[i].Key);
+ }else{
+  rangeAnchor=key;
+  if(!toggle)selectedKeys.clear();
+  if(toggle&&selectedKeys.has(key))selectedKeys.delete(key);else selectedKeys.add(key);
+ }
+ activeKey=key;
+ updateSelection();
+ if(focus)focusObject(index);
+}
+async function goUp(){
+ if(!prefix)return;
+ const child=prefix;
+ prefix=prefix.replace(/[^/]*\/$/,'');
+ if(!await browse())return;
+ const index=objects.findIndex(o=>o.Folder&&o.Key===child);
+ if(index!==-1)chooseObject(index);
+}
+const openingObjects=new Set();
+async function openObject(o){
+ if(!currentListing()||!objects.includes(o))return;
+ if(o.Folder){
+  prefix=o.Key;
+  if(await browse())$('parent-folder').children[0]?.focus?.();
+ }else{
+  const target=listingContext;
+  const request={ProfileID:target.ProfileID,Bucket:target.Bucket,Key:o.Key,ETag:o.ETag||'',ConnectionIdentity:target.ConnectionIdentity};
+  const pending=JSON.stringify(request);
+  if(openingObjects.has(pending))return;
+  chooseObject(objects.indexOf(o));
+  openingObjects.add(pending);
+  message('Opening '+o.Key+'…');
+  let result,opened=false;
+  try{
+   await api('open',request);
+   result='Opened a temporary copy of '+o.Key+'. Changes stay on this computer.';
+   opened=true;
+  }catch(error){
+   result='Open failed for '+o.Key+': '+error.message;
+  }finally{openingObjects.delete(pending)}
+  await transfers();
+  workspaceUI?.logEvent?.(opened?'Opened':'Open failed',opened?target.Bucket+'/'+o.Key:result);
+  if(currentListing(target)&&target.ConnectionIdentity===listingContext?.ConnectionIdentity)message(result);
+ }
+}
+function objectKeydown(event,index){
+ if(event.altKey||!currentListing())return;
+ const key=event.key,control=event.ctrlKey||event.metaKey;
+ const destinations={ArrowDown:index+1,ArrowUp:index-1,Home:0,End:objects.length-1};
+ if(prefix&&index===0&&key==='ArrowUp'&&!control&&!event.shiftKey){
+  clearSelection();
+  $('parent-folder').children[0]?.focus?.();
+ }else if(Object.hasOwn(destinations,key)){
+  const to=Math.max(0,Math.min(objects.length-1,destinations[key]));
+  if(control&&!event.shiftKey){activeKey=objects[to].Key;updateSelection();focusObject(to)}
+  else chooseObject(to,{shiftKey:event.shiftKey});
+ }else if(key===' '){
+  if(control||event.shiftKey||!selectedKeys.has(objects[index].Key))chooseObject(index,event);
+ }else if(key==='Enter'&&!control){
+  if(!event.repeat&&(selectedKeys.size<=1||!selectedKeys.has(objects[index].Key)))action(()=>openObject(objects[index]))();
+ }else if(key==='Backspace')$('up').click();
+ else return;
+ event.preventDefault();
+}
 function renderObjects(selectedKey=[...selectedKeys]){
  const context=listingContext;
+ const restoreFocus=$('objects').contains?.(document.activeElement);
+ $('parent-folder').hidden=!prefix||!currentListing();
  const field={name:'Key',size:'Size',modified:'Modified',storage:'StorageClass'}[sortKey];
- objects.sort((a,b)=>{const av=a[field]??'',bv=b[field]??'';const compared=sortKey==='size'?Number(av)-Number(bv):String(av).localeCompare(String(bv));return (compared||a.Key.localeCompare(b.Key))*(sortAscending?1:-1)});
+ objects.sort((a,b)=>{if(!!a.Folder!==!!b.Folder)return a.Folder?-1:1;const av=a[field]??'',bv=b[field]??'';const compared=sortKey==='size'?Number(av)-Number(bv):String(av).localeCompare(String(bv));return (compared||a.Key.localeCompare(b.Key))*(sortAscending?1:-1)});
  $('object-count').textContent='('+objects.length+(next?'+':'')+')';
  $('sort-scope').textContent=next?'More objects available · sorting loaded entries only':'Sorting all listed entries';
  $('empty-objects').hidden=objects.length>0;$('empty-objects').textContent=listingState==='loading'?'Loading objects…':listingState==='error'?'Unable to load objects. Refresh to try again.':!profile?(connectionProfiles.length?'Choose a connection, then a bucket to see its objects.':'Add your first connection to start browsing S3 storage.'):!bucket?'Choose a bucket to see its objects.':objectFilter?'No names match this prefix. Clear the search to see all objects.':'No objects in this folder. Upload a file or create a folder to get started.';
  for(const key of ['name','size','modified','storage'])$('heading-'+key).setAttribute('aria-sort',key===sortKey?(sortAscending?'ascending':'descending'):'none');
- const rows=objects.map(o=>{
+ const rows=objects.map((o,index)=>{
   const row=document.createElement('tr'), cell=document.createElement('td');
+  const valid=()=>listingContext===context&&currentListing(context)&&objects[index]===o;
   cell.className='selection-column';
-  if(!o.Folder){
-   const control=document.createElement('input');
-   control.type='checkbox'; control.setAttribute('aria-label','Select '+o.Key);
-   control.onclick=e=>{e.stopPropagation();row.click()};
-   cell.append(control);
-  }
+  const control=document.createElement('input');
+  control.type='checkbox';control.setAttribute('aria-label','Select '+o.Key);
+  control.onclick=e=>{e.stopPropagation();if(valid())chooseObject(index,{ctrlKey:!e.shiftKey||e.ctrlKey,shiftKey:e.shiftKey},false)};
+  control.ondblclick=e=>e.stopPropagation();
+  cell.append(control);
   row.append(cell);
   const name=o.Key.slice(prefix.length);
   const extension=/\.([a-z0-9]{1,10})$/i.exec(name)?.[1].toUpperCase();
@@ -582,40 +1122,43 @@ function renderObjects(selectedKey=[...selectedKeys]){
   row.children[2].title=o.Folder?'Folder':o.Size.toLocaleString()+' bytes';
   row.className=o.Folder?'object-folder':'object-file';
   row.tabIndex=-1; row.setAttribute('aria-selected','false');
-  row.onclick=action(async()=>{
-   if(listingContext!==context||!currentListing(context))return;
-   if(o.Folder){prefix=o.Key;await browse();return}
-   if(selectedKeys.has(o.Key))selectedKeys.delete(o.Key);else selectedKeys.add(o.Key);
-   updateSelection();
-  });
-  row.onkeydown=e=>{
-   if(e.target&&e.target!==row)return;
-   if(e.key==='Enter'||e.key===' '){e.preventDefault();row.click()}
+  row.onclick=(event={})=>{if(valid())chooseObject(index,event)};
+  row.ondblclick=action(async()=>{if(valid())await openObject(o)});
+  row.oncontextmenu=event=>{
+   if(!valid()||event.target?.closest?.('.delete-folder-action'))return;
+   if(!selectedKeys.has(o.Key))chooseObject(index);
+   else{selectionRevision++;activeKey=o.Key;updateSelection();focusObject(index)}
+   workspaceUI?.objectMenu(event,row);
   };
+  row.onkeydown=event=>{if(valid()&&(!event.target||event.target===row))objectKeydown(event,index)};
   if(o.Folder){
-   const open=button(workspaceUI?name:'▸ '+name,()=>row.click());
-   open.className='folder-link';open.setAttribute('aria-label','Open folder '+o.Key);
-   open.onclick=e=>{e?.stopPropagation();return row.click()};
-   if(workspaceUI)open.prepend(workspaceUI.icon('folder'));
-   nameCell.replaceChildren(open);
+   const label=document.createElement('span');
+   label.textContent=name;
+   nameCell.replaceChildren(label);
+   if(workspaceUI)nameCell.prepend(workspaceUI.icon('folder'));
    const remove=button('Delete folder…',async()=>{
     if(listingContext!==context||!currentListing(context))return;
-    await previewDelete('folder',context.ProfileID,context.Bucket,o.Key);
+    await previewDelete('folder',context.ProfileID,context.Bucket,o.Key,context.ConnectionIdentity);
    });
    remove.className='delete-folder-action';remove.setAttribute('aria-label','Delete folder '+o.Key);
    remove.title='Delete folder '+o.Key+'…';
    if(workspaceUI)remove.replaceChildren(workspaceUI.icon('delete'));
    const removeClick=remove.onclick;
+   remove.ondblclick=e=>e.stopPropagation();
    remove.onclick=e=>{e?.stopPropagation();return removeClick()};
-   nameCell.append(remove);row.title='Open folder '+o.Key;
+   nameCell.append(remove);row.title='Double-click or press Enter to open '+o.Key;
   }else if(workspaceUI){
    nameCell.prepend(workspaceUI.icon(['CSV','XLS','XLSX','TSV'].includes(type)?'sheet':'file'));
   }
   return row;
  });
  $('objects').replaceChildren(...rows);
- selectedKeys=new Set((selectedKey||[]).filter(key=>objects.some(o=>!o.Folder&&o.Key===key)));
+ const visibleKeys=new Set(objects.map(o=>o.Key));
+ selectedKeys=new Set((selectedKey||[]).filter(key=>visibleKeys.has(key)));
+ if(!visibleKeys.has(activeKey))activeKey=null;
+ if(!visibleKeys.has(rangeAnchor))rangeAnchor=null;
  updateSelection();
+ if(restoreFocus)($('objects').querySelector('[tabindex="0"]')||$('file-list')).focus({preventScroll:true});
 
 }
 for(const key of ['name','size','modified','storage'])$('sort-'+key).onclick=()=>{const selectedKey=[...selectedKeys];sortAscending=sortKey===key?!sortAscending:true;sortKey=key;renderObjects(selectedKey)};
@@ -679,8 +1222,14 @@ async function openTypedPath(){
   if($('path').value!==typed){clearListing();return}
   const file=page.Objects.find(o=>!o.Folder&&o.Key===typed);
   if(file){await choosePath(file,true);return}
+  // A partial name filters its parent. Never append a local filename to
+  // the partial name or truncate the first segment of a matching folder.
+  prefix=typed.slice(0,typed.lastIndexOf('/')+1);
+  filterLocation=JSON.stringify([profile,bucket,prefix]);
+  objectFilter=typed.slice(prefix.length);$('object-search').value=objectFilter;
+  await browse();return;
  }
- prefix=typed;await browse();
+ prefix=typed;objectFilter='';$('object-search').value='';await browse();
 }
 
 var connectionProfiles=[],editingConnection='',credentialDirty={},connectionGeneration=0,connectionPending=null;
@@ -704,6 +1253,7 @@ function editConnection(p=null){
 
 
 function renderBuckets(names,owner){
+ const identity=connectionProfiles.find(p=>p.ID===owner)?.Identity;
  $('buckets').replaceChildren(...names.map(name=>{
  const row=document.createElement('div');row.className='connection-row';
  const select=document.createElement('button');select.textContent=workspaceUI?name:'▱ '+name;
@@ -711,10 +1261,10 @@ function renderBuckets(names,owner){
  select.title=name;select.setAttribute('aria-pressed',String(bucket===name));select.className='connection-select';select.onclick=action(async()=>{if(profile!==owner)return;bucket=name;prefix='';for(const peer of $('buckets').children){peer.children[0].classList.remove('active');peer.children[0].setAttribute('aria-pressed','false')}select.classList.add('active');select.setAttribute('aria-pressed','true');await browse()});if(bucket===name)select.classList.add('active');
  const menu=document.createElement('details');menu.className='connection-menu';const toggle=document.createElement('summary');toggle.textContent='⋯';toggle.setAttribute('aria-label','Actions for bucket '+name);
  const choices=document.createElement('div');choices.className='connection-choices';
- choices.append(button('Delete',async()=>{menu.open=false;await deleteBucket(owner,name)}));menu.append(toggle);menu.append(choices);row.append(select);row.append(menu);return row;
+ choices.append(button('Delete',async()=>{menu.open=false;await deleteBucket(owner,name,identity)}));menu.append(toggle);menu.append(choices);row.append(select);row.append(menu);return row;
  }));
 }
-async function deleteBucket(owner,name){await previewDelete('bucket',owner,name)}
+async function deleteBucket(owner,name,identity){await previewDelete('bucket',owner,name,'',identity)}
 
 updateWorkspace();
 

@@ -93,15 +93,52 @@ function fixtureAPI() {
   if (route === 'profiles') value = [{ID: 'fixture-profile', Name: 'Fixture', Identity: 'fixture-profile-identity'}];
   else if (route === 'buckets') value = fixture.onBuckets ? await fixture.onBuckets() : fixture.buckets || ['fixture-bucket'];
   else if (route === 'browse') value = {Objects: fixture.objects || [{Key: request.Prefix+'report.txt', Size: 4, ETag: 'fixture-etag', Folder: false}], Next: '', ConnectionIdentity: 'fixture-listing-identity'};
+  else if (route === 'open') {
+   (fixture.opens ??= []).push(request);
+   if (fixture.onOpen) await fixture.onOpen(request);
+   value = {ID:'temporary-copy'};
+  }
+  else if (route === 'object-info') {
+   (fixture.info ??= []).push(request);
+   value = fixture.onInfo ? await fixture.onInfo(request) : {Rows:[[request.Kind,'example value']]};
+  }
   else if (route === 'save-locations') {
    const folder = request.Path || '/fixture/save';
    value = {Path: folder, Home: '/fixture/save', Parent: '/fixture/save', Folders: folder === '/fixture/save' ? ['subfolder'] : []};
   } else if (route === 'upload-locations') {
    const folder = request.Path || '/fixture/upload';
-   value = {Path: folder, Home: '/fixture/upload', Parent: '/fixture/upload', Folders: folder === '/fixture/upload' ? ['subfolder'] : [], Files: [{Name: 'upload.txt', Size: 4}]};
-  } else if (route === 'download') { fixture.downloads.push(request); value = {ID: 'fixture-download', Path: request.Path + '/' + request.Name}; }
+   value = {LocationID:'location'+folder, Path:folder, Home:'/fixture', Parent:'/fixture', Folders:['reports'], Files:[{Name:'upload.txt',Size:4},{Name:'second.txt',Size:6}]};
+  } else if (route === 'upload-release') {
+   (fixture.released ??= []).push(...request.Tickets);value=null;
+  } else if (route === 'upload-selection') {
+   value=fixture.onPicker?await fixture.onPicker(request):request.Folder?
+    [{name:'data.txt',path:'reports/nested/data.txt',size:7,ticket:'nested'}]:
+    request.Names.map(name=>({name,path:name,size:4,ticket:'selected-'+name}));
+  } else if (route === 'download') {
+   fixture.downloads.push(request);
+   value = {ID:'fixture-download',Path:request.Path+'/'+request.Name,NeedsOverwrite:!!fixture.existing&&!request.Overwrite};
+  }
+  else if(route==='create-folder'){(fixture.created??=[]).push(request);value=request.Prefix+request.Key+'/';}
+  else if (route === 'upload-folder') { (fixture.markers ??= []).push(request); value = null; }
   else if (route === 'upload-local') { if(fixture.onUpload)await fixture.onUpload(request);fixture.uploads.push(request); value = 'fixture-upload'; }
-  else if (route === 'desktop-upload-pick') { value=fixture.onPicker?await fixture.onPicker(request):[]; }
+
+  else if (route === 'retry' || route === 'cancel') {
+   (fixture.actions ??= []).push(route+' '+request.ID);
+   if(fixture.failAction===request.ID)throw Error('Staged file unavailable');
+   value=null;
+  }
+  else if (route === 'transfer-control') {
+   (fixture.controls??=[]).push(request);
+   const states={start:{stopped:'running'},stop:{running:'stopped',queued:'stopped'},cancel:{running:'cancelled',queued:'cancelled',stopped:'cancelled'}};
+   let Affected=0;
+   for(const task of fixture.tasks||[]){
+    if((!request.IDs||request.IDs.includes(task.ID))&&states[request.Mode][task.Status]){
+     task.Status=states[request.Mode][task.Status];
+     Affected++;
+    }
+   }
+   value={Affected};
+  }
   else if (route === 'transfers') { if(fixture.onTransfers) await fixture.onTransfers(); value = fixture.tasks || []; }
   else throw Error('Unexpected fixture route: ' + route);
   return {ok: true, json: async () => value};
@@ -147,32 +184,53 @@ async function exerciseSave(document, fixture, check) {
  check(!get('save-dialog').open, 'Successful Save closes the dialog');
 }
 
-function pickUpload(document, id, files) {
- const input=document.getElementById(id);
- Object.defineProperty(input,'files',{configurable:true,value:files});input.onchange();
+async function dropFiles(document,files){
+ await document.getElementById('upload-dropzone').ondrop({preventDefault(){},dataTransfer:{files}});
 }
 async function exerciseUpload(document, fixture, check) {
  const get=id=>document.getElementById(id);
  get('upload').click();await settle();
- check(get('upload-dialog').open,'Upload opens the review workspace');
- check(get('upload-confirm').disabled,'Upload requires a selection');
- const first={name:'upload.txt',size:4},nested={name:'data.txt',size:7,webkitRelativePath:'reports/nested/data.txt'};
- pickUpload(document,'upload-file-input',[first]);
- pickUpload(document,'upload-folder-input',[nested]);
- check(get('upload-rows').children.length===2,'Files and folders accumulate in one review list');
+ if(document.querySelector){
+  check(!get('action-menu').hidden && !get('upload-dialog').open,'The Upload button opens the flyout before choosing files');
+  get('action-menu').querySelector('button').click();await settle();
+ }else await get('upload-add-files').onclick();
+ check(get('upload-dialog').open&&get('local-dialog').open,'The same local chooser opens above review');
+ check(get('upload-confirm').disabled&&get('local-add').disabled,'Empty selection cannot submit');
+ get('local-items').children[0].children[0].click();await settle();
+ check(get('local-path').value==='/fixture/upload/reports'&&!fixture.uploadSubmits,'Folder navigation does not submit');
+ get('local-downloads').click();await settle();
+ get('local-items').children[1].children[0].click();
+ get('local-items').children[2].children[0].click();
+ check(get('local-count').textContent==='2 selected','Multiple files can be selected');
+ get('local-add').click();await settle();
+ check(!get('local-dialog').open&&get('upload-rows').children.length===2,'Add does not transfer');
+ if(document.activeElement){
+  check(document.activeElement===get('upload-review'),'Adding files focuses the review, never the submit button');
+  const dialog=get('upload-dialog').getBoundingClientRect();
+  for(const id of ['upload-connection','upload-destination','upload-warning','upload-confirm']){
+   const rect=get(id).getBoundingClientRect();
+   check(rect.height>0&&rect.top>=dialog.top&&rect.bottom<=dialog.bottom,'Upload review shows '+id);
+  }
+ }
+ get('upload-add-folder').click();await settle();
+ check(get('local-dialog').open&&!get('local-current').disabled,'Current folder can be chosen');
+ get('local-items').children[0].children[0].click();
+ get('local-add').click();await settle();
+ check(get('upload-rows').children.length===3,'Files and folders accumulate in one review list');
  check(fixture.uploads.length===0&&fixture.uploadSubmits===0,'Selecting files never submits');
  check(get('upload-destination').textContent==='s3://fixture-bucket/','Exact destination is visible');
  check(get('upload-confirm').type==='submit','Upload is an explicit submit control');
  get('upload-confirm').click();await settle();
  check(fixture.uploadSubmits===1,'Explicit Upload submits exactly once');
  check(fixture.confirmations.length===0,'The review screen is the single confirmation');
- check(fixture.uploads.length===2,'Both selected files are queued');
- check(fixture.uploads[0].file===first,'Upload uses the selected file bytes');
- check(fixture.uploads[1].Key==='reports/nested/data.txt','Folder paths are preserved');
+ check(fixture.uploads.length===3,'Each selected file is queued');
+ check(fixture.uploads[0].Ticket==='selected-upload.txt'&&!fixture.uploads[0].Path,'Only a grant reaches upload-local');
+ check(fixture.uploads[2].Key==='reports/nested/data.txt','Folder paths are preserved');
+ check(fixture.markers.map(r=>r.Key).join(',')==='reports/,reports/nested/','Folder markers include each parent');
+ check(fixture.markers.every(r=>r.ConnectionIdentity==='fixture-listing-identity'),'All markers are bound to the reviewed identity');
  check(fixture.uploads[0].Bucket==='fixture-bucket','Destination remains bound to the reviewed bucket');
  check(!get('upload-dialog').open,'Successful uploads close the workspace');
 }
-
 async function modelFixture(native=false) {
  const document = modelDocument(), fixture = fixtureAPI();
  const context = {document, fetch: fixture.fetch, confirm: fixture.confirm, location: {hash: '#fixture', pathname: '/'}, sessionStorage: {getItem() {}, setItem() {}}, history: {replaceState() {}}, setInterval() {}, setTimeout, clearTimeout, URL, URLSearchParams};
@@ -181,6 +239,15 @@ async function modelFixture(native=false) {
  recordSubmissions(document, fixture); await selectFixture(document);
  return {document, fixture, context};
 }
+
+test('application dialogs are shared HTML and expose no native picker or script prompt',()=>{
+ assert.doesNotMatch(markup,/<input\b[^>]*type\s*=\s*["']?file\b/i);
+ const js=fs.readdirSync(path.join(__dirname,'../frontend')).filter(n=>n.endsWith('.js')).map(n=>fs.readFileSync(path.join(__dirname,'../frontend',n),'utf8')).join('\n');
+ assert.doesNotMatch(js,/\b(?:alert|prompt|confirm|showDirectoryPicker|showOpenFilePicker|showSaveFilePicker)\s*\(/);
+ const shell=fs.readdirSync(path.join(__dirname,'..')).filter(n=>n.endsWith('.go')&&!n.endsWith('_test.go')).map(n=>fs.readFileSync(path.join(__dirname,'..',n),'utf8')).join('\n');
+ assert.doesNotMatch(shell,/\b(?:OpenDirectoryDialog|OpenMultipleFilesDialog|OpenFileDialog|SaveFileDialog|MessageDialog|MessageBox)\s*\(|desktop-upload-pick/);
+ for(const id of ['local','upload','save','folder','question'])assert.ok(markup.includes('<dialog id="'+id+'-dialog" aria-labelledby='));
+});
 
 test('default-submit model activates before an async click handler finishes', async () => {
  const form = new Element('form'), button = new Element('button'), events = [];
@@ -196,32 +263,46 @@ test('default-submit model activates before an async click handler finishes', as
  assert.deepEqual(events, [], 'disabled buttons do not activate');
 });
 
-test('desktop folder picker stages by local path, preserves nested keys and retries failed preparation',async()=>{
+test('shared chooser stages by ticket, preserves nested keys and retries failed preparation',async()=>{
  const {document,fixture}=await modelFixture(true),get=id=>document.getElementById(id);
- fixture.onPicker=async request=>{assert.equal(request.Folder,true);return [{name:'large.bin',size:731*1024**2,path:'Downloads/nested/large.bin',localPath:'C:\\Downloads\\nested\\large.bin'}]};
- get('upload').click();await get('upload-add-folder').onclick();
+ fixture.onPicker=async request=>{assert.equal(request.Folder,true);return [{name:'large.bin',size:731*1024**2,path:'Downloads/nested/large.bin',ticket:'review'}]};
+ get('upload').click();await get('upload-add-folder').onclick();await get('local-current').onclick();
  assert.equal(get('upload-rows').children.length,1);assert.equal(fixture.uploads.length,0);
  fixture.onUpload=async()=>{throw Error('File is no longer available')};
  await get('upload-form').onsubmit({preventDefault(){}});
  assert.match(get('upload-error').textContent,/File is no longer available/);assert.equal(get('upload-confirm').disabled,false);
  fixture.onUpload=null;await get('upload-form').onsubmit({preventDefault(){}});
- assert.equal(fixture.uploads.length,1);assert.equal(fixture.uploads[0].Key,'Downloads/nested/large.bin');assert.equal(fixture.uploads[0].Path,'C:\\Downloads\\nested\\large.bin');assert.equal(fixture.uploads[0].file,undefined);assert.equal(fixture.uploads[0].ConnectionIdentity,'fixture-listing-identity');
+ assert.equal(fixture.uploads.length,1);assert.equal(fixture.uploads[0].Key,'Downloads/nested/large.bin');assert.equal(fixture.uploads[0].Ticket,'review');assert.equal(fixture.uploads[0].Path,undefined);assert.equal(fixture.uploads[0].ConnectionIdentity,'fixture-listing-identity');
  assert.equal(get('upload-dialog').open,false);
 });
 
-test('desktop picker errors and late results leave the dialog usable',async()=>{
- const {document,fixture}=await modelFixture(true),get=id=>document.getElementById(id);
- get('upload').click();fixture.onPicker=async()=>{throw Error('Cannot read folder')};
- await get('upload-add-folder').onclick();assert.match(get('upload-error').textContent,/Cannot read folder/);assert.equal(get('upload-add-folder').disabled,false);
- let release;fixture.onPicker=()=>new Promise(resolve=>release=resolve);
- const pending=get('upload-add-folder').onclick();await settle();get('upload-cancel').click();get('upload').click();
- release([{name:'late.txt',size:1,path:'Downloads/late.txt',localPath:'C:\\Downloads\\late.txt'}]);await pending;
- assert.equal(get('upload-dialog').open,true);assert.equal(get('upload-rows').children.length,0);assert.equal(get('upload-add-folder').disabled,false);
+test('both shells preserve an empty nested directory with no placeholder file upload',async()=>{
+ for(const desktop of [true,false]){
+  const {document,fixture}=await modelFixture(desktop),get=id=>document.getElementById(id);
+  fixture.onPicker=async()=>[{name:'Empty',path:'Bundle/Empty',size:0,folder:true}];
+  get('upload').click();await get('upload-add-folder').onclick();await get('local-current').onclick();
+  assert.equal(get('upload-rows').children.length,1);
+  assert.equal(fixture.markers,undefined,'no remote changes before review');
+  await get('upload-form').onsubmit({preventDefault(){}});
+  assert.deepEqual(fixture.markers.map(m=>m.Key),['Bundle/','Bundle/Empty/']);
+  assert.equal(fixture.uploads.length,0);assert.equal(get('upload-dialog').open,false);
+ }
 });
 
-test('desktop large dropped files direct users to native pickers before reading bytes',async()=>{
+test('chooser errors and late results cannot populate a cancelled or reopened draft',async()=>{
  const {document,fixture}=await modelFixture(true),get=id=>document.getElementById(id);
- get('upload').click();pickUpload(document,'upload-file-input',[{name:'large.bin',size:731*1024**2}]);
+ get('upload').click();fixture.onPicker=async()=>{throw Error('Cannot read folder')};
+ await get('upload-add-folder').onclick();await get('local-current').onclick();
+ assert.match(get('local-error').textContent,/Cannot read folder/);assert.equal(get('local-current').disabled,false);
+ let release;fixture.onPicker=()=>new Promise(resolve=>release=resolve);
+ const pending=get('local-current').onclick();await settle();get('local-cancel').click();get('upload-cancel').click();get('upload').click();
+ release([{name:'late.txt',size:1,path:'Downloads/late.txt',ticket:'late'}]);await pending;await settle();
+ assert.deepEqual(fixture.released,['late']);
+ assert.equal(get('upload-dialog').open,true);assert.equal(get('upload-rows').children.length,0);assert.equal(get('upload-add-folder').disabled,false);
+});
+test('desktop large dropped files direct users to the shared chooser before reading bytes',async()=>{
+ const {document,fixture}=await modelFixture(true),get=id=>document.getElementById(id);
+ get('upload').click();await dropFiles(document,[{name:'large.bin',size:731*1024**2}]);
  assert.equal(get('upload-rows').children.length,0);assert.match(get('upload-error').textContent,/use Add files or Add folder/);assert.equal(fixture.uploads.length,0);
 });
 
@@ -272,10 +353,14 @@ async function exerciseWorkspace(document, fixture, check) {
  get('edit-path').click();
  check(document.activeElement === get('path'), 'Path completion is reachable');
  closeBar('edit-path');
- const filesMenu = command('upload').closest('details').querySelector('summary');
- filesMenu.click(); command('upload').focus();
- command('upload').click(); await settle();
+ const filesMenu = get('upload-files').closest('details').querySelector('summary');
+ filesMenu.click(); get('upload-files').focus();
+ get('upload-files').click(); await settle();
  check(get('upload-dialog').open && get('upload-confirm').disabled && !fixture.uploads.length, 'Files menu cannot skip upload review');
+ check(get('local-dialog').open,'Files menu starts in HTML chooser');
+ get('local-cancel').click();
+ check(get('upload-dialog').open&&!get('local-dialog').open&&!fixture.uploads.length,'Cancelling chooser preserves unsubmitted review');
+ check(document.activeElement===get('upload-add-files'),'Closing the chooser restores focus to a visible button');
  get('upload-cancel').click();
  check(document.activeElement === filesMenu, 'Cancel returns focus to the visible Files menu');
  command('delete').closest('details').querySelector('summary').click();
@@ -285,7 +370,7 @@ async function exerciseWorkspace(document, fixture, check) {
  check(get('delete-rows').innerText.includes('report.txt'), 'Delete review retains the target');
  get('delete-cancel').click();
  check(document.activeElement === filesMenu, 'Delete review returns focus to Files');
- get('objects').rows[0].click();
+ get('objects').rows[0].querySelector('input').click();
  check(command('delete').disabled && command('download').disabled, 'Menu follows selection');
  get('objects').rows[0].click();
  const active = {ID:'a', Direction:'upload', Bucket:'other', Key:'one.txt', Status:'running', Total:10, Done:4};
@@ -403,6 +488,7 @@ async function checkShortWindows(document, check) {
     check(count.width && count.bottom <= dock.top, selector + ' stays visible at ' + size);
    }
    check(box('#task-filters').bottom <= dock.bottom + 0.5, 'Task filters fit in the dock at ' + size);
+   check(box('#task-bulk-actions').bottom <= dock.bottom + 0.5, 'Bulk actions fit in the dock at ' + size);
    if (!fontSize) check(dock.bottom <= height + 0.5, 'Tasks fit in the window at ' + size);
    // Larger text may require page scrolling. The sticky heading and filters
    // must still leave a clickable Cancel button in the task list.
@@ -413,6 +499,8 @@ async function checkShortWindows(document, check) {
    check(button.top >= box('.task-columns').bottom - 0.5 && button.bottom <= box('#task-filters').top + 0.5, 'Headings and filters leave room for Cancel at ' + size);
    const target = view.elementFromPoint(button.left + button.width/2, button.top + button.height/2);
    check(!cancel.disabled && cancel.contains(target), 'Cancel is reachable at ' + size);
+   const bulk = view.getElementById('cancel-all-tasks'), bounds = bulk.getBoundingClientRect();
+   check(!bulk.disabled && bulk.contains(view.elementFromPoint(bounds.left + bounds.width/2, bounds.top + bounds.height/2)), 'Cancel All is reachable at ' + size);
    win.scrollTo(0, 0);
   }
   resize(853, 480);
@@ -427,9 +515,124 @@ async function checkShortWindows(document, check) {
   check(location.scrollWidth > location.clientWidth, 'Deep path exercises horizontal scrolling');
   resize(800, 450, 16);
   resize(721, 450, 20);
-  check(box('[data-filter=all]').top > box('[data-filter=running]').top, 'Large-text case exercises wrapped filters');
+  check(box('#task-bulk-actions').top >= box('#task-filters').bottom, 'Large text wraps bulk actions below the filters');
+  // With five filters, short counts can fit even at 26px on Windows.
+  for (const count of view.querySelectorAll('#task-filters button span')) count.textContent = '(1234)';
   resize(721, 450, 26);
+  check(box('[data-filter=all]').top > box('[data-filter=running]').top, 'Large-text case exercises wrapped filters');
  } finally { frame.remove(); }
+}
+
+async function exerciseSelections(document,fixture,check){
+ const get=id=>document.getElementById(id);
+ const row=i=>get('objects').rows[i];
+ const selected=()=>[...get('objects').rows].filter(r=>r.getAttribute('aria-selected')==='true').map(r=>r.cells[1].title).join('|');
+ const mouse=(el,type,options={})=>el.dispatchEvent(new MouseEvent(type,{bubbles:true,cancelable:true,clientX:130,clientY:151,...options}));
+ const key=(el,key,options={})=>el.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key,...options}));
+ const menu=get('action-menu'),command=label=>[...menu.querySelectorAll('button')].find(b=>b.textContent.startsWith(label));
+ const escape=()=>key(document.activeElement,'Escape');
+ fixture.objects=[{Key:'Archive/',Folder:true},...['A','B','C','D','E'].map((Key,i)=>({Key,Size:5-i,ETag:Key}))];
+ get('refresh').click();await settle();
+ mouse(row(1),'click');mouse(row(1),'click');
+ check(selected()==='A','A second click keeps the file');
+ mouse(row(3),'click');check(selected()==='C','Plain click replaces');
+ mouse(row(1),'click',{ctrlKey:true});check(selected()==='A|C','Ctrl toggles by identity');
+ mouse(row(2),'click',{ctrlKey:true,shiftKey:true});check(selected()==='A|B|C','Additive range');
+ mouse(row(4),'click',{shiftKey:true});check(selected()==='A|B|C|D','Shift uses the original anchor');
+ mouse(row(2),'contextmenu');
+ check(!menu.hidden&&selected()==='A|B|C|D'&&command('Open').disabled&&!command('Download').disabled,'Right-click preserves a group');
+ escape();check(menu.hidden&&document.activeElement===row(2),'Escape returns focus to context target');
+ mouse(row(5),'contextmenu');check(selected()==='E'&&!command('Open').disabled,'Right-click replaces on an outsider');
+ command('Download').click();await settle();
+ check(get('save-dialog').open&&get('save-name').value==='E','The context action targets exactly the new selection');get('save-cancel').click();
+ key(row(5),'ArrowUp',{ctrlKey:true});check(document.activeElement===row(4)&&selected()==='E','Ctrl moves focus only');
+ key(row(4),' ',{ctrlKey:true});check(selected()==='D|E','Ctrl+Space toggles focus');
+ key(row(4),'ArrowUp',{shiftKey:true,ctrlKey:true});check(selected()==='C|D','Keyboard Ctrl+Shift replaces the old range');
+ key(row(3),'a',{ctrlKey:true});check(selected()==='Archive/|A|B|C|D|E','Ctrl+A includes visible folders');
+ key(row(3),'a',{ctrlKey:true});check(selected()==='Archive/|A|B|C|D|E','Repeated Ctrl+A does not toggle');
+ mouse(get('file-list'),'contextmenu');
+ check(!selected()&&command('Download').disabled&&command('Delete').disabled&&!command('Upload files').disabled,'Blank space clears before showing menu');
+ escape();
+ mouse(row(1),'click');mouse(get('file-list'),'click');key(get('file-list'),'Enter');await settle();
+ check(!selected()&&!fixture.opens?.length,'Enter on blank list space cannot open a previous row');
+ get('transfer-panel').open=false; // Leave unused list space, even in a short viewport.
+ const grid=get('file-list'),last=row(5).getBoundingClientRect(),above=row(4).getBoundingClientRect();
+ check(last.bottom+3<grid.getBoundingClientRect().bottom,'Drag starts inside the list in unused space');
+ const drag=(type,y)=>grid.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerType:'mouse',pointerId:5,clientX:last.left+35,clientY:y}));
+ drag('pointerdown',last.bottom+3);drag('pointermove',above.top+2);drag('pointerup',above.top+2);
+ mouse(grid,'click');check(selected()==='D|E','Blank-space drag selects crossed rows and survives pointerup');
+ await settle();mouse(grid,'click');check(!selected(),'Ordinary blank click clears selection after a drag');
+ get('transfer-panel').open=true;
+ mouse(row(0),'click');
+ check(selected()==='Archive/'&&get('path').value===''&&!get('download').disabled,'A single click selects but does not enter a folder');
+ mouse(row(0),'contextmenu');check(!command('Open').disabled,'A folder can be opened via its menu');escape();
+ const root=fixture.objects;
+ fixture.objects=[{Key:'Archive/sample',Size:6,ETag:'sample'}];
+ mouse(row(0),'dblclick');await settle();
+ check(get('path').value==='Archive/'&&!selected(),'Double click enters the folder without carrying selection');
+ const parent=get('parent-folder').rows[0];
+ check(!get('parent-folder').hidden&&document.activeElement===parent,'The parent has focus on entry');
+ key(parent,'a',{ctrlKey:true});check(selected()==='Archive/sample','Parent excluded from Select all');
+ key(parent,'ArrowDown');check(document.activeElement===row(0),'Down from parent moves to first file');
+ fixture.objects=root;key(row(0),'Backspace');await settle();
+ check(selected()==='Archive/'&&get('path').value==='','Going up reselects the folder');
+ mouse(row(1),'click');get('sort-size').click();check(selected()==='A'&&row(0).cells[1].title==='Archive/','Sort keeps identities and folders first');
+ row(5).focus();key(row(5),'F5');await settle();check(!selected(),'Manual refresh clears selection');
+ check(document.activeElement===row(0),'Keyboard focus remains in the file list');
+ const panel=get('transfer-panel');get('tasks-tab').click();
+ key(row(0),'F8');check(!panel.open,'F8 hides the bottom pane');
+ key(row(0),'F8');check(panel.open,'F8 restores the pane');
+ get('toggle-buckets').click();check(get('storage-pane').hidden,'Hide buckets');
+ get('toggle-buckets').click();check(!get('storage-pane').hidden,'Restore buckets');
+ mouse(get('buckets').querySelector('.connection-select'),'contextmenu');
+ check(command('Refresh buckets')&&!command('Download all files').disabled&&!command('Delete bucket').disabled,'Bucket right-click uses bucket commands');escape();
+ fixture.buckets=['fixture-bucket','another-bucket'];
+ get('refresh-buckets').click();await settle();
+ for(const control of [get('buckets').children[1].querySelector('.connection-select'),get('refresh-buckets'),get('new-bucket')]){
+  control.focus();key(control,'Delete');key(control,'D',{ctrlKey:true,shiftKey:true});await settle();
+  check(!get('delete-dialog').open&&!get('save-dialog').open&&!folderScan,'Shortcuts cannot target the active bucket from another control');
+ }
+ const task={ID:'retry-fixture',Key:'a',Bucket:'other',Direction:'upload',Status:'failed',Error:'Offline'};
+ fixture.tasks=[task];await transfers();
+ mouse(document.querySelector('.transfer-row'),'contextmenu');
+ check(command('Cancel selected').disabled&&!command('Retry selected').disabled,'Failed task is retryable and not cancellable');
+ escape();task.Status='running';await transfers();
+ mouse(document.querySelector('.transfer-row'),'contextmenu');
+ check(!command('Cancel selected').disabled&&command('Retry selected').disabled,'Running task is cancellable');
+ escape();
+ const taskRow=id=>document.querySelector('.transfer-row[data-id="'+id+'"]');
+ const other={...task,ID:'other',Key:'b'},third={...task,ID:'third',Key:'c'};
+ fixture.tasks=[task,other,third];await transfers();
+ mouse(taskRow(task.ID),'click');mouse(taskRow(other.ID),'click',{ctrlKey:true});
+ mouse(taskRow(other.ID),'contextmenu');
+ check(document.querySelectorAll('.chosen-task').length===2,'Task menu preserves a group');
+ other.Status='completed';await transfers();
+ check(taskRow(other.ID).hidden&&get('task-count').textContent==='(2)','Successful work leaves All and the tab count');
+ command('Cancel selected').click();await settle();
+ check(fixture.actions.join(',')==='cancel retry-fixture','A task completed during polling is excluded from Cancel');
+ get('task-history').click();
+ check(!taskRow(other.ID).hidden&&taskRow(third.ID).hidden,'Transfer history retains saved transfers');
+ get('events-tab').click();
+ check(get('events-view').innerText.includes('Upload completed')&&get('events-view').innerText.includes('other/b'),'Finished work moves to the event log');
+ get('tasks-tab').click();document.querySelector('[data-filter=all]').click();
+ mouse(taskRow(third.ID),'contextmenu');escape();
+ check(document.activeElement===taskRow(third.ID)&&document.querySelectorAll('.chosen-task').length===1,'Right-click selects a task outside the group');
+ key(taskRow(third.ID),'z',{ctrlKey:true});await settle();
+ check(fixture.actions.at(-1)==='cancel third','Ctrl+Z targets the focused selected task');
+ mouse(document.querySelector('.task-scroll'),'contextmenu');
+ check(command('Cancel selected').disabled&&command('Retry selected').disabled,'Empty task space clears task selection');
+ escape();
+ for(const [status,caption,route] of [['failed','Retry selected','retry'],['running','Cancel selected','cancel']]){
+  fixture.tasks=[task,other,third].map(t=>({...t,Status:status}));
+  await transfers();document.querySelector('[data-filter=all]').click();
+  mouse(taskRow(task.ID),'click');key(taskRow(task.ID),'a',{ctrlKey:true});
+  fixture.failAction='other';fixture.actions=[];
+  mouse(taskRow(task.ID),'contextmenu');command(caption).click();await settle();
+  check(fixture.actions.join('|')===['retry-fixture','other','third'].map(id=>route+' '+id).join('|'),'Continue '+caption+' after a failure');
+  check(get('message').textContent.includes('b: Staged file unavailable'),'Name the failed member of '+caption);
+ }
+ fixture.failAction=null;fixture.tasks=[];await transfers();
+ get('sort-name').click();fixture.objects=null;get('refresh').click();await settle();row(0).click();
 }
 
 async function exerciseTaskUpdates(document, fixture, check) {
@@ -481,22 +684,169 @@ async function exerciseTaskUpdates(document, fixture, check) {
  fixture.tasks = []; await transfers();
 }
 
-test('desktop menus, task dock and explicit picker confirmation in Chromium', {timeout: 70000}, t => {
+async function exerciseBulkTransferControls(document,fixture,check){
+ const get=id=>document.getElementById(id);
+ const filter=key=>document.querySelector('[data-filter='+key+']');
+ const row=id=>document.querySelector('.transfer-row[data-id="'+id+'"]');
+ const make=(ID,Status,Bucket='fixture-bucket')=>({ID,Key:ID+'.txt',Direction:'download',Status,Bucket,Total:10,Done:0});
+ fixture.tasks=[make('bulk-running','running'),make('bulk-queued','queued','another-bucket'),
+  make('bulk-stopped','stopped'),make('bulk-failed','failed'),make('bulk-finished','completed')];
+ await transfers();
+ filter('all').click();
+ check([...get('task-filters').querySelectorAll('button')].map(b=>b.dataset.filter).join(',')==='running,queued,stopped,failed,all','CS Browser filter order');
+ check(filter('all').textContent.includes('(4)')&&row('bulk-finished').hidden,'All counts queue entries and excludes successful history ('+filter('all').textContent+', '+get('message').textContent+')');
+ check(filter('stopped').textContent.includes('(1)')&&filter('queued').textContent.includes('(1)'),'Stopped and queued counts reflect their states');
+ filter('running').click();
+ check(!row('bulk-running').hidden&&row('bulk-queued').hidden,'Running filter hides queued work');
+ get('stop-all-tasks').click();await settle();
+ check(fixture.controls.at(-1).Mode==='stop'&&!fixture.controls.at(-1).IDs,'Stop All covers tasks outside the filter');
+ filter('stopped').click();
+ check(!row('bulk-running').hidden&&!row('bulk-queued').hidden&&filter('stopped').textContent.includes('(3)'),'Stopped filter counts paused running and queued tasks');
+ get('start-all-tasks').click();await settle();
+ check(fixture.controls.at(-1).Mode==='start'&&!fixture.controls.at(-1).IDs&&fixture.tasks[3].Status==='failed','Start All starts stopped tasks and leaves failures for Retry');
+ filter('failed').click();
+ check(!row('bulk-failed').hidden&&row('bulk-running').hidden,'Failed remains a separate view');
+ const before=fixture.controls.length;
+ get('cancel-all-tasks').click();await settle();
+ check(get('question-dialog').open&&get('question-title').textContent.includes('3 transfers')&&document.activeElement===get('question-no'),'Cancel All reviews hidden tasks and defaults to keeping them');
+ get('question-no').click();await settle();
+ check(fixture.controls.length===before,'Declining the review leaves the queue untouched');
+ get('cancel-all-tasks').click();await settle();
+ fixture.tasks.push(make('new-after-review','queued'));
+ await transfers();
+ get('question-yes').click();await settle();
+ const request=fixture.controls.at(-1);
+ check(request.Mode==='cancel'&&request.IDs.length===3&&!request.IDs.includes('new-after-review'),'Cancellation covers only the tasks actually reviewed');
+ filter('all').click();
+ check(row('bulk-running').hidden&&!row('new-after-review').hidden&&filter('all').textContent.includes('(2)'),'Cancelled entries leave All and later work stays queued');
+ get('task-history').click();
+ check(!row('bulk-running').hidden&&!row('bulk-finished').hidden&&row('new-after-review').hidden,'History retains cancelled and completed records');
+ filter('all').click();
+ fixture.tasks=[];await transfers();
+ check(['start-all','stop-all','cancel-all'].every(id=>get(id+'-tasks').disabled),'Empty queue disables bulk actions');
+}
+
+async function exerciseHTMLDialogs(document,fixture,check){
+ const get=id=>document.getElementById(id);
+ fixture.existing=true;
+ const n=fixture.downloads.length;
+ get('download').click();await settle();get('save-name').value='local-copy.txt';get('save-confirm').click();await settle();
+ check(get('question-dialog').open&&get('question-text').textContent.endsWith('local-copy.txt'),'Replacement names the existing file');
+ if(document.activeElement)check(document.activeElement===get('question-no'),'Skip is the safe initial action');
+ check(fixture.downloads.length===n+1&&!fixture.downloads.at(-1).Overwrite,'No replacement before confirmation');
+ get('question-dialog').oncancel({preventDefault(){}});await settle();
+ check(!get('question-dialog').open&&get('save-dialog').open&&fixture.downloads.length===n+1,'Escape skips and leaves the choice in Save');
+ check(get('save-name').value==='local-copy.txt','Skip retains the submitted filename');
+ if(document.activeElement)check(document.activeElement===get('save-name'),'Skip restores visible focus to the filename');
+ get('save-confirm').click();await settle();get('question-yes').click();await settle();
+ check(fixture.downloads.length===n+3&&fixture.downloads.at(-1).Overwrite&&fixture.downloads.at(-1).Name==='local-copy.txt'&&!get('save-dialog').open,'Only Replace sends an overwrite request for the reviewed filename');
+ fixture.existing=false;
+ get('new-folder').click();await settle();
+ check(get('folder-dialog').open&&get('folder-create').disabled,'Folder creation starts in the empty HTML form');
+ get('folder-cancel').click();
+ check(!fixture.created,'Cancellation creates nothing');
+ get('new-folder').click();await settle();
+ get('folder-name').value='../escape';get('folder-name').oninput();
+ check(get('folder-create').disabled,'Traversal is rejected');
+ get('folder-name').value='Empty';get('folder-name').oninput();get('folder-create').click();await settle();
+ check(!get('folder-dialog').open&&fixture.created.length===1&&fixture.created[0].ConnectionIdentity==='fixture-listing-identity','New folder retains the reviewed identity');
+ check(!fixture.confirmations.length,'No native confirmation used');
+}
+test('overwrite and folder creation use HTML in either shell',async()=>{
+ for(const desktop of [false,true]){
+  const {document,fixture}=await modelFixture(desktop);
+  await exerciseHTMLDialogs(document,fixture,assert.ok);
+ }
+});
+
+test('typed navigation invalidates stale local responses and cancellation releases file references',async()=>{
+ const {document,fixture,context}=await modelFixture(),get=id=>document.getElementById(id);
+ get('upload').click();await get('upload-add-files').onclick();
+ const resume=fixture.holdLocation('upload-locations','/slow');
+ const pending=context.loadLocal('/slow');
+ get('local-path').value='/typed';get('local-path').oninput();
+ resume();await pending;
+ assert.equal(get('local-path').value,'/typed');assert.equal(get('local-add').disabled,true);
+ assert.equal(get('local-items').children.length,0);
+ await get('local-form').onsubmit({preventDefault(){}});
+ get('local-all').click();await get('local-add').onclick();
+ assert.equal(get('upload-rows').children.length,2);
+ get('upload-cancel').click();await settle();
+ assert.deepEqual(fixture.released,['selected-upload.txt','selected-second.txt']);
+ assert.equal(fixture.uploads.length,0);
+});
+
+async function exerciseObjectTabs(document,fixture,check){
+ const get=id=>document.getElementById(id);
+ const row=()=>get('objects').rows[0];
+ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+ const key=(node,key)=>node.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+ const click=id=>get(id).click();
+ row().click();
+ const saves=fixture.downloads.length;
+ let releaseOpen;
+ fixture.onOpen=()=>new Promise(resolve=>releaseOpen=resolve);
+ click('open-object');click('open-object');await settle();
+ check(fixture.opens.length===1,'Rapid repeated Open coalesces while downloading');
+ releaseOpen();fixture.onOpen=null;await settle();
+ row().dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));await settle();
+ key(row(),'Enter');await settle();
+ row().dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
+ get('action-menu').querySelector('button').click();await settle();
+ check(fixture.opens.length===4&&fixture.opens.every(r=>r.Key==='report.txt'&&r.Bucket==='fixture-bucket'&&r.ETag==='fixture-etag'&&r.ConnectionIdentity==='fixture-listing-identity'&&!r.Path),'All Open paths request the selected remote object');
+ check(!get('save-dialog').open&&fixture.downloads.length===saves&&row().getAttribute('aria-selected')==='true','Open keeps selection and bypasses Save');
+ fixture.onOpen=()=>{throw Error('No associated application')};
+ click('open-object');await settle();
+ check(get('message').textContent.includes('No associated application'),'Open failure is visible');
+ fixture.onOpen=null;
+ click('download');await settle();
+ check(get('save-dialog').open,'Download still opens Save');
+ click('save-cancel');
+ const tabs=[...get('dock-tabs').querySelectorAll('[role=tab]')];
+ check(tabs.map(t=>t.textContent.replace(/\s*\(\d+\)$/,'')).join('|')==='Tasks|Permissions|Headers|Tags|Properties|Preview|Versions|Event log','Bottom tab order and labels');
+ click('events-tab');
+ check(get('events-view').innerText.includes('Opened')&&get('events-view').innerText.includes('Open failed')&&get('events-view').innerText.includes('report.txt'),'Event log includes successful and failed Opens');
+ key(get('events-tab'),'ArrowRight');
+ check(!get('tasks-view').hidden&&document.activeElement===tabs[0],'Keyboard tab navigation wraps and moves focus');
+ for(const name of ['permissions','headers','tags','versions']){
+  click(name+'-tab');await delay(150);
+  check(get(name+'-view').innerText.includes('example value')&&fixture.info.at(-1).Kind===name,'Loads '+name+' on demand');
+  check(tabs.filter(tab=>!get(tab.getAttribute('aria-controls')).hidden).length===1,'Only one panel is active');
+ }
+ click('properties-tab');
+ check(get('details').innerText.includes('report.txt'),'Properties tracks the current object');
+ let releasePreview;
+ fixture.onInfo=()=>new Promise(resolve=>releasePreview=resolve);
+ click('preview-tab');await delay(150);
+ click('select-all');
+ releasePreview({Text:'obsolete'});await settle();
+ check(get('preview-view').innerText.includes('Select one file')&&!get('preview-view').innerText.includes('obsolete'),'Deselect invalidates a late preview');
+ fixture.onInfo=async()=>({Text:'<b>literal text</b>',Image:'data:image/svg+xml;base64,ignored'});
+ row().click();await delay(150);
+ check(get('preview-view').querySelector('pre')?.textContent==='<b>literal text</b>'&&!get('preview-view').querySelector('b,img'),'Preview treats object text as text and ignores active images');
+ check(fixture.info.every(r=>r.Key==='report.txt'&&r.ConnectionIdentity==='fixture-listing-identity'),'Each panel uses the displayed listing identity');
+}
+
+test('desktop menus, Open, object tabs, task dock and explicit picker confirmation in Chromium', {timeout: 70000}, t => {
  const browser = findChromium();
  if (!browser) { t.skip('Chromium unavailable; set HARBOR_TEST_CHROMIUM to run native browser coverage. DOM activation regressions still run.'); return; }
  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'harbor-picker-test-'));
  try {
   const before = `const fixture = (${fixtureAPI})(); window.fetch = fixture.fetch; window.confirm = fixture.confirm; window.setInterval = () => 0;`;
-  const after = `${settle}\n${selectFixture}\n${recordSubmissions}\n${exerciseSave}\n${pickUpload}\n${exerciseUpload}\n${checkShortWindows}\n(async () => {
+  const after = `${settle}\n${selectFixture}\n${recordSubmissions}\n${exerciseSave}\n${dropFiles}\n${exerciseUpload}\n${checkShortWindows}\n(async () => {
    const output = document.createElement('pre'); output.id = 'picker-test-result';
    try {
     recordSubmissions(document, fixture);
     await selectFixture(document);
     const check = (condition, message) => { if (!condition) throw Error(message); };
     await exerciseWorkspace(document, fixture, check);
+    await exerciseSelections(document, fixture, check);
     await exerciseTaskUpdates(document, fixture, check);
+    await exerciseBulkTransferControls(document, fixture, check);
     await exerciseSave(document, fixture, check);
+    await exerciseHTMLDialogs(document, fixture, check);
     await exerciseUpload(document, fixture, check);
+    await exerciseObjectTabs(document, fixture, check);
     output.textContent = JSON.stringify({ok: true});
    }
    catch (error) { output.textContent = JSON.stringify({ok: false, error: error.message, stack: error.stack}); }
@@ -507,13 +857,13 @@ test('desktop menus, task dock and explicit picker confirmation in Chromium', {t
   const html = markup.replace('<link rel="stylesheet" href="/style.css">', () => '<style>' + frontend('style.css') + '</style>')
    .replace('<script src="/theme.js"></script>', () => inline(frontend('theme.js')))
    .replace('<script src="/app.js"></script>', () => inline(before) + inline(source))
-   .replace('<script src="/workspace.js"></script>', () => inline(frontend('workspace.js')) + inline(String(exerciseWorkspace)) + inline(String(exerciseTaskUpdates)) + inline(after));
+   .replace('<script src="/workspace.js"></script>', () => inline(frontend('workspace.js')) + inline(String(exerciseSelections)) + inline(String(exerciseWorkspace)) + inline(String(exerciseTaskUpdates)) + inline(String(exerciseBulkTransferControls)) + inline(String(exerciseHTMLDialogs)) + inline(String(exerciseObjectTabs)) + inline(after));
   assert.ok(html.includes('picker-test-result'), 'Actual HTML must include the injected browser scenario');
   const filename = path.join(temporary, 'fixture.html'); fs.writeFileSync(filename, html);
   // Exercise deep navigation in a short window with space-consuming scrollbars.
   const result = spawnSync(browser, [
    '--headless', '--window-size=780,580', '--disable-features=OverlayScrollbar',
-   '--no-sandbox', '--disable-gpu', '--disable-background-networking', '--disable-extensions', '--disable-component-update',
+   ...(process.platform==='linux'?['--no-sandbox']:[]), '--disable-gpu', '--disable-background-networking', '--disable-extensions', '--disable-component-update',
    '--disable-sync', '--no-first-run', '--no-default-browser-check', '--host-resolver-rules=MAP * ~NOTFOUND',
    '--user-data-dir=' + path.join(temporary, 'profile'), '--dump-dom', '--virtual-time-budget=12000',
    pathToFileURL(filename).href + '#fixture'
@@ -529,17 +879,17 @@ test('desktop menus, task dock and explicit picker confirmation in Chromium', {t
 test('upload selection rejects duplicates and oversize files; removal and Cancel never upload',async()=>{
  const {document,fixture}=await modelFixture(),get=id=>document.getElementById(id);
  get('upload').click();await settle();
- pickUpload(document,'upload-file-input',[{name:'one.txt',size:2},{name:'one.txt',size:3},{name:'too-large.bin',size:5*1024**3+1}]);
+ await dropFiles(document,[{name:'one.txt',size:2},{name:'one.txt',size:3},{name:'too-large.bin',size:5*1024**3+1}]);
  assert.equal(get('upload-rows').children.length,1);assert.match(get('upload-error').textContent,/already in the list.*5 GiB/s);
  get('upload-rows').children[0].children[4].children[0].click();assert.equal(get('upload-confirm').disabled,true);
- pickUpload(document,'upload-file-input',[{name:'two.txt',size:0}]);get('upload-clear').click();assert.equal(get('upload-rows').children.length,0);
- pickUpload(document,'upload-file-input',[{name:'two.txt',size:0}]);get('upload-cancel').click();assert.equal(fixture.uploads.length,0);
+ await dropFiles(document,[{name:'two.txt',size:0}]);get('upload-clear').click();assert.equal(get('upload-rows').children.length,0);
+ await dropFiles(document,[{name:'two.txt',size:0}]);get('upload-cancel').click();assert.equal(fixture.uploads.length,0);
  get('upload').click();await settle();assert.equal(get('upload-confirm').disabled,true,'cancelled draft is discarded');
 });
 
 test('batch failure preserves failed files and retries without duplicating successful uploads',async()=>{
  const {document,fixture}=await modelFixture(),get=id=>document.getElementById(id);
- get('upload').click();await settle();pickUpload(document,'upload-file-input',[{name:'ok.txt',size:1},{name:'failed.txt',size:2}]);
+ get('upload').click();await settle();await dropFiles(document,[{name:'ok.txt',size:1},{name:'failed.txt',size:2}]);
  fixture.onUpload=async request=>{if(request.Key==='failed.txt')throw Error('Connection interrupted')};
  await get('upload-form').onsubmit({preventDefault(){}});
  assert.equal(fixture.uploads.length,1);assert.equal(get('upload-dialog').open,true);assert.equal(get('upload-rows').children.length,1);assert.match(get('upload-error').textContent,/failed.txt: Connection interrupted/);
@@ -549,7 +899,7 @@ test('batch failure preserves failed files and retries without duplicating succe
 
 test('Stop after this file preserves already queued work and leaves remaining files for review',async()=>{
  const {document,fixture}=await modelFixture(),get=id=>document.getElementById(id);
- get('upload').click();await settle();pickUpload(document,'upload-file-input',[{name:'first.txt',size:1},{name:'later.txt',size:2}]);
+ get('upload').click();await settle();await dropFiles(document,[{name:'first.txt',size:1},{name:'later.txt',size:2}]);
  let release;fixture.onUpload=()=>new Promise(resolve=>release=resolve);
  const pending=get('upload-form').onsubmit({preventDefault(){}});await settle();
  get('upload-cancel').click();release();await pending;
@@ -579,7 +929,7 @@ test('late dropped-directory results cannot populate a cancelled or reopened dra
 test('upload keeps the reviewed destination and encodes special characters exactly',async()=>{
  const {document,fixture,context}=await modelFixture(),get=id=>document.getElementById(id);
  vm.runInContext("prefix='reviewed/';",context);get('upload').click();await settle();
- pickUpload(document,'upload-file-input',[{name:'a & + # ü.txt',size:1}]);
+ await dropFiles(document,[{name:'a & + # ü.txt',size:1}]);
  vm.runInContext("bucket='elsewhere';prefix='changed/';",context);
  await get('upload-form').onsubmit({preventDefault(){}});
  assert.equal(fixture.uploads[0].Bucket,'fixture-bucket');assert.equal(fixture.uploads[0].Key,'reviewed/a & + # ü.txt');
@@ -587,19 +937,38 @@ test('upload keeps the reviewed destination and encodes special characters exact
 });
 
 test('upload retains the actual listing identity through profile edits and navigation',async()=>{
- const {document,fixture,context}=await modelFixture(),get=id=>document.getElementById(id);get('upload').click();await settle();pickUpload(document,'upload-file-input',[{name:'reviewed.txt',size:1}]);
+ const {document,fixture,context}=await modelFixture(),get=id=>document.getElementById(id);get('upload').click();await settle();await dropFiles(document,[{name:'reviewed.txt',size:1}]);
  vm.runInContext("connectionProfiles[0].Identity='replacement-identity';bucket='elsewhere';prefix='changed/';",context);await get('upload-form').onsubmit({preventDefault(){}});
  assert.equal(fixture.uploads[0].ConnectionIdentity,'fixture-listing-identity');assert.equal(fixture.uploads[0].Bucket,'fixture-bucket');assert.equal(fixture.uploads[0].Key,'reviewed.txt');
 });
 
 
+test('an upload refresh clears only the old selection, including when a later click races the list request',async()=>{
+ for(const change of ['none','before completion','during refresh']){
+  const {document,fixture,context}=await modelFixture(),get=id=>document.getElementById(id);
+  const row=()=>get('objects').children[0];
+  row().click();
+  get('upload').click();
+  await dropFiles(document,[{name:'queued.txt',size:1,webkitRelativePath:'tree/queued.txt'}]);
+  await get('upload-form').onsubmit({preventDefault(){}});
+  assert.equal(get('download').disabled,false,'a queued folder should not perform an extra marker refresh');
+  fixture.tasks=[{ID:'fixture-upload',Direction:'upload',ProfileID:'fixture-profile',Bucket:'fixture-bucket',Key:'tree/queued.txt',Status:'completed',Done:1,Total:1}];
+  if(change==='before completion')row().click();
+  const release=fixture.holdLocation('browse',undefined);
+  const pending=context.transfers();await settle();
+  if(change==='during refresh')row().click();
+  release();await pending;
+  assert.equal(get('download').disabled,change==='none',change);
+ }
+});
+
 test('a delayed status refresh cannot close or overwrite a newer upload draft',async()=>{
  const {document,fixture}=await modelFixture(),get=id=>document.getElementById(id);get('upload').click();await settle();
- pickUpload(document,'upload-file-input',[{name:'first.txt',size:1}]);
+ await dropFiles(document,[{name:'first.txt',size:1}]);
  let release;fixture.onTransfers=()=>new Promise(resolve=>release=resolve);
  const previous=get('upload-form').onsubmit({preventDefault(){}});await settle();
  assert.equal(get('upload-dialog').open,false,'completed draft finalizes before polling');
- get('upload').click();await settle();pickUpload(document,'upload-file-input',[{name:'new-draft.txt',size:2}]);
+ get('upload').click();await settle();await dropFiles(document,[{name:'new-draft.txt',size:2}]);
  release();await previous;
  assert.equal(get('upload-dialog').open,true);assert.equal(get('upload-rows').children.length,1);assert.match(get('upload-rows').textContent,/new-draft.txt/);assert.equal(get('upload-confirm').disabled,false);
 });

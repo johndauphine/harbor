@@ -32,24 +32,42 @@
         <button data-command="new-bucket">New bucket…</button>
         <button data-command="remove-bucket">Delete bucket…</button>
         <button data-command="refresh-buckets">Refresh buckets</button>
+        <button id="download-bucket" disabled>Download all files to…<kbd>Ctrl+Shift+D</kbd></button>
       </div>
     </details>
     <details>
       <summary>Files</summary>
       <div class="menu">
-        <button data-command="upload">Upload…</button>
-        <button data-command="download">Download…</button>
-        <button data-command="delete">Delete…</button>
-        <button data-command="new-folder">New folder…</button>
-        <button data-command="refresh">Refresh</button>
+        <button data-command="open-object">Open<kbd>Enter</kbd></button>
+        <button data-command="download">Download…<kbd>Ctrl+D</kbd></button>
+        <button id="upload-files">Upload files…<kbd>Ctrl+U</kbd></button>
+        <button id="upload-folders">Upload folders…<kbd>Ctrl+Shift+U</kbd></button>
+        <hr>
+        <button data-command="delete">Delete…<kbd>Del</kbd></button>
+        <button data-command="new-folder">New folder…<kbd>Ctrl+N</kbd></button>
+        <button data-command="refresh">Refresh<kbd>F5</kbd></button>
+        <hr>
+        <button id="select-loaded">Select all<kbd>Ctrl+A</kbd></button>
+        <button id="invert-selection">Invert selection<kbd>Ctrl+I</kbd></button>
+        <button id="file-properties">Properties<kbd>Ctrl+P</kbd></button>
       </div>
     </details>
     <details>
       <summary>View</summary>
       <div class="menu">
         <button data-command="tasks-tab">Tasks</button>
+        <button id="task-history">Transfer history</button>
+        <button data-command="permissions-tab">Permissions</button>
+        <button data-command="headers-tab">Headers</button>
+        <button data-command="tags-tab">Tags</button>
         <button data-command="properties-tab">Properties</button>
+        <button data-command="preview-tab">Preview</button>
+        <button data-command="versions-tab">Versions</button>
+        <button data-command="events-tab">Event log</button>
+        <hr>
+        <button id="toggle-buckets">Hide buckets panel</button>
         <button id="toggle-panel">Hide bottom panel</button>
+        <button id="reset-layout">Reset panel layout</button>
         <button data-command="edit-path">Edit path</button>
         <button data-command="search-toggle">Find by prefix</button>
         <label>Appearance <select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
@@ -65,7 +83,7 @@
     </details>
   </nav>
   <div class="workspace">
-    <aside aria-label="Storage navigation">
+    <aside id="storage-pane" aria-label="Storage navigation">
       <div id="account-start">
         <h2>Connections</h2>
         <div id="quick-accounts"></div>
@@ -80,6 +98,7 @@
         <div id="buckets" aria-label="Buckets"></div>
       </div>
     </aside>
+    <div id="bucket-divider" class="divider" role="separator" aria-orientation="vertical" aria-label="Resize storage navigation" tabindex="0"></div>
     <main aria-label="Objects">
       <nav class="path-toolbar" aria-label="Folder navigation">
         <button id="up" data-icon="up" title="Parent folder" aria-label="Parent folder"></button>
@@ -101,24 +120,26 @@
         <button type="button" id="clear-search">Clear</button>
         <button type="button" data-command="search-toggle" data-icon="x" aria-label="Close search"></button>
       </form>
-      <div class="table">
+      <div class="table" id="file-list" tabindex="0" aria-label="File list">
         <table aria-label="Files and folders" aria-describedby="sort-scope">
           <thead><tr>
-            <th class="selection-column" scope="col"><input id="select-all" type="checkbox" aria-label="Select all loaded files" title="Select all loaded files"></th>
+            <th class="selection-column" scope="col"><input id="select-all" type="checkbox" aria-label="Select all loaded files and folders" title="Select all loaded files and folders"></th>
             <th id="heading-name" scope="col"><button id="sort-name">Name</button></th>
             <th id="heading-size" scope="col"><button id="sort-size">Size</button></th>
             <th id="heading-type" scope="col">Type</th>
             <th id="heading-modified" scope="col"><button id="sort-modified">Last Modified</button></th>
             <th id="heading-storage" scope="col"><button id="sort-storage">Storage Class</button></th>
           </tr></thead>
+          <tbody id="parent-folder" hidden><tr tabindex="0" aria-label="Parent folder" title="Go up one folder (Backspace)"><td></td><td colspan="5" data-icon="up">..</td></tr></tbody>
           <tbody id="objects"></tbody>
         </table>
         <div id="empty-objects" hidden>No objects in this folder.</div>
         <button id="more" hidden>Load more objects</button>
       </div>
       <div class="object-actions" role="group" aria-label="File actions">
-        <button id="upload" data-icon="upload">Upload</button>
-        <button id="download" data-icon="download" disabled>Download</button>
+        <button id="upload" data-icon="upload" aria-haspopup="menu" aria-expanded="false" title="Upload files or folders">Upload <span data-icon="down"></span></button>
+        <button id="download" data-icon="download" title="Download files and folders (Ctrl+D)" disabled>Download</button>
+        <button id="open-object" data-icon="folder" disabled>Open</button>
         <button id="delete" data-icon="delete" disabled>Delete</button>
         <button id="new-folder" data-icon="new-folder">New Folder</button>
         <button id="refresh" data-icon="refresh" title="Refresh objects">Refresh</button>
@@ -128,28 +149,50 @@
   </div>
   <details id="transfer-panel" open>
     <summary class="task-tabs" title="Show or hide the bottom panel">
-      <button id="tasks-tab" aria-pressed="true" aria-controls="tasks-view">Tasks <span id="task-count">(0)</span></button>
-      <button id="properties-tab" aria-pressed="false" aria-controls="details">Properties</button>
+      <span id="task-divider" class="divider" role="separator" aria-orientation="horizontal" aria-label="Resize bottom panel" tabindex="0"></span>
+      <span id="dock-tabs" role="tablist" aria-label="Transfers and selected object">
+        <button type="button" id="tasks-tab" role="tab" aria-selected="true" tabindex="0" aria-controls="tasks-view">Tasks <span id="task-count">(0)</span></button>
+        <button type="button" id="permissions-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="permissions-view">Permissions</button>
+        <button type="button" id="headers-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="headers-view">Headers</button>
+        <button type="button" id="tags-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="tags-view">Tags</button>
+        <button type="button" id="properties-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="details">Properties</button>
+        <button type="button" id="preview-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="preview-view">Preview</button>
+        <button type="button" id="versions-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="versions-view">Versions</button>
+        <button type="button" id="events-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="events-view">Event log</button>
+      </span>
       <span id="transfer-summary">No transfers yet</span>
       <span data-icon="down"></span>
     </summary>
-    <section id="tasks-view" aria-label="Tasks">
+    <section id="tasks-view" role="tabpanel" aria-labelledby="tasks-tab" tabindex="0">
+      <div id="task-history-label" hidden>Transfer history</div>
       <div class="task-scroll">
         <div class="task-columns" aria-hidden="true"><span>Task</span><span>Size</span><span>%</span><span>Progress</span><span>Status</span><span>Speed</span><span>Action</span></div>
         <div id="transfers">Upload or download a file to see progress here.</div>
         <div id="no-matches" hidden>No tasks match this filter.</div>
       </div>
-      <div id="task-filters" role="group" aria-label="Filter tasks">
-        <button data-filter="running" data-icon="play">Running <span>(0)</span></button>
-        <button data-filter="queued" data-icon="clock">Queued <span>(0)</span></button>
-        <button data-filter="failed" data-icon="failure" class="danger">Failed <span>(0)</span></button>
-        <button data-filter="cancelled" data-icon="x">Cancelled <span>(0)</span></button>
-        <button data-filter="completed" data-icon="check">Completed <span>(0)</span></button>
-        <button data-filter="all" data-icon="list" aria-pressed="true">All <span>(0)</span></button>
-        <span id="total-speed" title="Estimated from recent progress"></span>
+      <div class="task-toolbar">
+        <div id="task-filters" role="group" aria-label="Filter tasks">
+          <button data-filter="running" data-icon="play">Running <span>(0)</span></button>
+          <button data-filter="queued" data-icon="clock">Queued <span>(0)</span></button>
+          <button data-filter="stopped">Stopped <span>(0)</span></button>
+          <button data-filter="failed" data-icon="failure" class="danger">Failed <span>(0)</span></button>
+          <button data-filter="all" data-icon="list" aria-pressed="true">All <span>(0)</span></button>
+          <span id="total-speed" title="Estimated from recent progress"></span>
+        </div>
+        <div id="task-bulk-actions" role="group" aria-label="Manage all transfers">
+          <button id="start-all-tasks" title="Start stopped transfers across all connections" disabled>Start All</button>
+          <button id="stop-all-tasks" title="Stop running and queued transfers across all connections" disabled>Stop All</button>
+          <button id="cancel-all-tasks" title="Review cancellation of all unfinished transfers" class="danger" disabled>Cancel All</button>
+        </div>
       </div>
     </section>
-    <section id="details" aria-label="Selection details" hidden>Select an object to inspect its details.</section>
+    <section id="permissions-view" role="tabpanel" aria-labelledby="permissions-tab" tabindex="0" class="object-panel" hidden></section>
+    <section id="headers-view" role="tabpanel" aria-labelledby="headers-tab" tabindex="0" class="object-panel" hidden></section>
+    <section id="tags-view" role="tabpanel" aria-labelledby="tags-tab" tabindex="0" class="object-panel" hidden></section>
+    <section id="details" role="tabpanel" aria-labelledby="properties-tab" tabindex="0" hidden>Select an object to inspect its details.</section>
+    <section id="preview-view" role="tabpanel" aria-labelledby="preview-tab" tabindex="0" class="object-panel" hidden></section>
+    <section id="versions-view" role="tabpanel" aria-labelledby="versions-tab" tabindex="0" class="object-panel" hidden></section>
+    <section id="events-view" role="tabpanel" aria-labelledby="events-tab" tabindex="0" class="object-panel" hidden></section>
   </details>
   <footer class="status-bar">
     <div id="message" role="status">Add a connection to start exploring your storage.</div>
@@ -170,25 +213,72 @@
       <div class="dialog-actions"><button id="bucket-cancel" type="button">Cancel</button><button id="bucket-confirm" type="submit" class="primary" disabled>Create bucket</button></div>
     </form>
   </dialog>
-  <dialog id="save-dialog" aria-labelledby="save-title"><form id="save-form"><div class="dialog-heading"><span class="eyebrow">DOWNLOAD</span><h2 id="save-title">Save download</h2><p>Choose a folder on this computer and a filename.</p></div><div class="dialog-fields"><div class="save-navigation"><button type="button" id="save-home">Home</button><button type="button" id="save-up">Up</button></div><div class="picker-path"><label>Folder<input id="save-path" required></label><button type="button" id="save-go">Open folder</button></div><div id="save-folders" aria-label="Folders"></div><p id="save-summary"></p><label id="save-name-label">Filename<input id="save-name" required></label><p id="save-error" role="alert"></p></div><div class="dialog-actions"><button type="button" id="save-cancel">Cancel</button><button id="save-confirm" type="submit" class="primary">Save here</button></div></form></dialog>
+  <dialog id="save-dialog" aria-labelledby="save-title"><form id="save-form"><div class="dialog-heading"><span class="eyebrow">DOWNLOAD</span><h2 id="save-title">Save download</h2><p>Choose a destination folder on this computer.</p></div><div class="dialog-fields"><div class="save-navigation"><button type="button" id="save-home">Home</button><button type="button" id="save-up">Up</button></div><div class="picker-path"><label>Folder<input id="save-path" required></label><button type="button" id="save-go">Open folder</button></div><div id="save-folders" aria-label="Folders"></div><p id="save-summary"></p><label id="save-name-label">Filename<input id="save-name" required></label><p id="save-error" role="alert"></p></div><div class="dialog-actions"><span id="save-progress" role="status"></span><button type="button" id="save-cancel">Cancel</button><button id="save-confirm" type="submit" class="primary">Save here</button></div></form></dialog>
   <dialog id="upload-dialog" aria-labelledby="upload-title" aria-describedby="upload-introduction">
     <form id="upload-form">
       <div class="dialog-heading upload-heading"><span class="eyebrow">OBJECT STORAGE</span><h2 id="upload-title">Upload</h2><p id="upload-introduction">Add files or folders, review your selection, then upload to this location.</p></div>
       <div class="upload-workspace">
         <section class="upload-card" aria-labelledby="upload-files-title">
           <div class="upload-card-heading"><div><h3 id="upload-files-title">Files and folders</h3><p id="upload-selection" role="status">No files selected</p></div><div class="upload-add-actions"><button id="upload-clear" type="button" disabled>Remove all</button><button id="upload-add-files" type="button">Add files</button><button id="upload-add-folder" type="button">Add folder</button></div></div>
-          <input id="upload-file-input" type="file" multiple hidden>
-          <input id="upload-folder-input" type="file" webkitdirectory multiple hidden>
           <div id="upload-dropzone" tabindex="0" role="button" aria-label="Add files by browsing or dropping">
             <div id="upload-empty"><span class="upload-empty-icon" aria-hidden="true">↑</span><strong>Drag files and folders here</strong><p>Or choose Add files or Add folder to browse your computer.</p><span class="upload-limits">Up to 1,000 files · 5 GiB per file</span></div>
           </div>
           <div id="upload-table" hidden><table aria-label="Files selected for upload"><thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Size</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody id="upload-rows"></tbody></table></div>
         </section>
-        <section class="upload-card upload-destination-card" aria-labelledby="upload-destination-title"><div class="upload-card-heading"><h3 id="upload-destination-title">Destination</h3></div><div class="upload-destination-content"><p id="upload-connection"></p><p id="upload-destination"></p></div></section>
+        <section id="upload-review" class="upload-card upload-destination-card" tabindex="-1" aria-labelledby="upload-destination-title" aria-describedby="upload-connection upload-destination upload-warning"><div class="upload-card-heading"><h3 id="upload-destination-title">Destination</h3></div><div class="upload-destination-content"><p id="upload-connection"></p><p id="upload-destination"></p></div></section>
         <p id="upload-warning" class="upload-warning">Files with the same object key will be replaced. Bucket versioning and retention rules apply.</p>
         <p id="upload-error" role="alert"></p>
       </div>
       <div class="dialog-actions upload-footer"><button id="upload-cancel" type="button">Cancel</button><button id="upload-confirm" type="submit" class="primary" disabled>Upload</button></div>
+    </form>
+  </dialog>
+  <dialog id="local-dialog" aria-labelledby="local-title" aria-describedby="local-help">
+    <form id="local-form">
+      <div class="dialog-heading">
+        <span class="eyebrow">THIS COMPUTER</span>
+        <h2 id="local-title">Choose files</h2>
+        <p id="local-help">Select items to add to the upload review.</p>
+      </div>
+      <div class="dialog-fields">
+        <div class="save-navigation">
+          <button type="button" id="local-home">Home</button>
+          <button type="button" id="local-downloads">Downloads</button>
+          <button type="button" id="local-up">Up</button>
+        </div>
+        <div class="picker-path">
+          <label>Folder<input id="local-path" autocomplete="off" spellcheck="false"></label>
+          <button type="submit" id="local-go">Open folder</button>
+        </div>
+        <div class="local-head">
+          <button type="button" id="local-all" disabled>Select all</button>
+          <span id="local-count" role="status"></span>
+        </div>
+        <div id="local-items" role="group" aria-label="Local files and folders"></div>
+        <p id="local-error" role="alert"></p>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="local-cancel">Cancel</button>
+        <button type="button" id="local-current" disabled>Add current folder</button>
+        <button type="button" id="local-add" class="primary" disabled>Add selected</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="question-dialog" aria-labelledby="question-title" aria-describedby="question-text" role="alertdialog">
+    <div class="dialog-heading"><h2 id="question-title"></h2><p id="question-text"></p></div>
+    <div class="dialog-actions">
+      <button id="question-stop" type="button" hidden>Stop batch</button>
+      <button id="question-no" type="button" autofocus>Cancel</button>
+      <button id="question-yes" type="button" class="destructive">Continue</button>
+    </div>
+  </dialog>
+  <dialog id="folder-dialog" aria-labelledby="folder-title" aria-describedby="folder-context">
+    <form id="folder-form">
+      <div class="dialog-heading"><h2 id="folder-title">New folder</h2><p id="folder-context"></p></div>
+      <div class="dialog-fields">
+        <label for="folder-name">Folder name</label><input id="folder-name" aria-describedby="folder-error" required maxlength="1023" autocomplete="off" autofocus>
+        <p id="folder-error" role="alert"></p>
+      </div>
+      <div class="dialog-actions"><button type="button" id="folder-cancel">Cancel</button><button type="submit" id="folder-create" class="primary">Create folder</button></div>
     </form>
   </dialog>
   <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">
@@ -210,6 +300,7 @@
       <div class="dialog-actions"><button id="delete-cancel" type="button" autofocus>Cancel</button><button id="delete-review" type="button" hidden>Review remaining</button><button id="delete-confirm" type="submit" class="destructive" disabled>Delete objects</button></div>
     </form>
   </dialog>
+  <div id="action-menu" role="menu" hidden></div>
   <script src="/app.js"></script>
   <script src="/workspace.js"></script>
 </body>

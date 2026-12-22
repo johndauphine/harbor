@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -146,15 +147,10 @@ func (a *App) discardDownloadCheckpoint(t Transfer) error {
 	if e := a.removePartial(current); e != nil {
 		return e
 	}
-	old := current.checkpoint
 	current.checkpoint = nil
 	current.Resumable = false
 	current.ResumedBytes = 0
-	if e := a.persistTransferLocked(current); e != nil {
-		current.checkpoint = old
-		return e
-	}
-	return nil
+	return a.persistTransferLocked(current)
 }
 
 func digestRange(ctx context.Context, file *os.File, start, size int64) (string, error) {
@@ -194,19 +190,29 @@ func (a *App) parallelDownload(ctx context.Context, c *s3.Client, t Transfer, in
 		}
 	}()
 	cp := cloneCheckpoint(t.checkpoint)
+	if cp != nil && t.partialPath == "" {
+		if err := a.discardDownloadCheckpoint(t); err != nil {
+			return true, err
+		}
+		cp, t.checkpoint = nil, nil
+	}
 	scope := multipartClientScope(c)
 	if cp != nil && cp.Scope != scope {
 		return true, errors.New("Restore the original connection settings before resuming this download")
 	}
+	root, published, err := t.downloadRoot()
+	if err != nil {
+		return true, err
+	}
+	defer root.Close()
 	// A crash may occur after publishing a complete file but before recording the
 	// completed state. Recognize that exact file without overwriting anything.
 	if cp != nil && len(cp.Blocks) == checkpointChunks(cp) {
-		published := t.Path
-		if t.destination != nil {
-			published = t.destination.Path
+		if err := treeDirectories(root, filepath.Dir(published), false); err != nil {
+			return true, err
 		}
-		partialInfo, partialErr := os.Lstat(t.partialPath)
-		publishedInfo, publishedErr := os.Lstat(published)
+		partialInfo, partialErr := root.Lstat(filepath.Base(t.partialPath))
+		publishedInfo, publishedErr := root.Lstat(published)
 		linked := partialErr == nil && publishedErr == nil && os.SameFile(partialInfo, publishedInfo)
 		verified := false
 		if os.IsNotExist(partialErr) || linked {
@@ -214,7 +220,7 @@ func (a *App) parallelDownload(ctx context.Context, c *s3.Client, t Transfer, in
 			if err != nil {
 				return true, err
 			}
-			verified, err = verifyPublishedDownload(ctx, published, cp)
+			verified, err = verifyPublishedDownload(ctx, root, published, cp)
 			release()
 			if err != nil {
 				return true, err
@@ -225,7 +231,7 @@ func (a *App) parallelDownload(ctx context.Context, c *s3.Client, t Transfer, in
 				return true, err
 			}
 			if linked {
-				if e := os.Remove(t.partialPath); e != nil {
+				if e := root.Remove(filepath.Base(t.partialPath)); e != nil {
 					return true, e
 				}
 			}
@@ -270,12 +276,12 @@ func (a *App) parallelDownload(ctx context.Context, c *s3.Client, t Transfer, in
 	var path string
 	if cp != nil {
 		path = t.partialPath
-		info, e := os.Lstat(path)
-		if e == nil && !info.Mode().IsRegular() {
+		info, e := root.Lstat(filepath.Base(path))
+		if e == nil && (!info.Mode().IsRegular() || localLink(info)) {
 			return true, errors.New("Download checkpoint is not a regular private file")
 		}
 		if e == nil && info.Size() == size {
-			file, e = os.OpenFile(path, os.O_RDWR, 0600)
+			file, e = root.OpenFile(filepath.Base(path), os.O_RDWR, 0600)
 			if e != nil {
 				return true, e
 			}
@@ -309,7 +315,7 @@ func (a *App) parallelDownload(ctx context.Context, c *s3.Client, t Transfer, in
 			return true, e
 		}
 		var e error
-		file, e = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+		file, e = root.OpenFile(filepath.Base(path), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 		if e != nil {
 			_ = a.storeCheckpoint(t, nil, "")
 			return true, e
@@ -446,18 +452,9 @@ func (a *App) parallelDownload(ctx context.Context, c *s3.Client, t Transfer, in
 	if e := ctx.Err(); e != nil {
 		return true, e
 	}
-	var e error
-	if t.destination != nil {
-		if t.destination.Overwrite {
-			e = os.Rename(path, t.destination.Path)
-		} else {
-			e = os.Link(path, t.destination.Path)
-			if e == nil {
-				e = os.Remove(path)
-			}
-		}
-	} else {
-		e = os.Rename(path, t.Path)
+	e := t.publishDownload(root, filepath.Base(path), published)
+	if e == nil && t.destination != nil && !t.destination.Overwrite {
+		e = root.Remove(filepath.Base(path))
 	}
 	if e != nil {
 		return true, e
@@ -484,15 +481,15 @@ func (a *App) verifyRetainedDownload(ctx context.Context, file *os.File, cp *tra
 	}
 	return ctx.Err()
 }
-func verifyPublishedDownload(ctx context.Context, path string, c *transferCheckpoint) (bool, error) {
+func verifyPublishedDownload(ctx context.Context, root *os.Root, path string, c *transferCheckpoint) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	info, e := os.Lstat(path)
-	if e != nil || !info.Mode().IsRegular() || info.Size() != c.Size {
+	info, e := root.Lstat(path)
+	if e != nil || !info.Mode().IsRegular() || localLink(info) || info.Size() != c.Size {
 		return false, nil
 	}
-	file, e := os.Open(path)
+	file, e := root.Open(path)
 	if e != nil {
 		return false, nil
 	}

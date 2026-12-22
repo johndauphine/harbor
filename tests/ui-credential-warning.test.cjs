@@ -28,6 +28,7 @@ test('bucket failure after committed save does not invite resaving credentials o
  assert.equal(h.get('connection').open,false);assert.equal(h.get('connection-error').textContent,'');assert.match(h.get('message').textContent,/credential cleanup is pending/);assert.match(h.get('message').textContent,/bucket listing failed: Endpoint unavailable/);
 });
 test('committed deletion refreshes profiles while showing pending cleanup',async()=>{
- const h=await setup();await h.context.deleteConnection({ID:'one',Name:'Fixture'});
+ const h=await setup();const pending=h.context.deleteConnection({ID:'one',Name:'Fixture'});
+ assert.equal(h.get('question-dialog').open,true);h.get('question-yes').onclick();await pending;
  assert.equal(h.get('profiles').children.length,0);assert.match(h.get('message').textContent,/Connection deleted; unused credential cleanup is pending/);assert.equal(h.get('message').className,'status-warning');
 });
