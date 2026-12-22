@@ -4,12 +4,22 @@ let activeKey = null, rangeAnchor = null;
 let selectionRevision=0,folderScan=null;
 const uploadSelections=new Map();
 const $=id=>document.getElementById(id);let session=location.hash.slice(1)||sessionStorage.getItem('harbor-session');if(session){sessionStorage.setItem('harbor-session',session);history.replaceState(null,'',location.pathname)}let profile='',bucket='',prefix='',next='',objects=[],selected=null,selectedKeys=new Set(),deleting=false,browseRequest=0,connectionRequest=0,listingContext=null,listingState='empty',objectFilter='',filterLocation='',sortKey='name',sortAscending=true;
-async function api(route,data={},signal){
- const r=await fetch('/api/'+route,{signal,method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session},body:JSON.stringify(data)});
+function batchHeaders(id){return id?{'X-Harbor-Batch':id}:{}}
+async function api(route,data={},signal,batchID){
+ const r=await fetch('/api/'+route,{signal,method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session,...batchHeaders(batchID)},body:JSON.stringify(data)});
  if(!r.ok&&r.headers?.get('Content-Type')?.startsWith('text/plain'))throw Error((await r.text()).trim()||'Request failed');
  const v=await r.json();
  if(!r.ok)throw Error(v.error||'Request failed');
  return v;
+}
+async function beginDesktopBatch(Direction,{ProfileID,Bucket,ConnectionIdentity},Count){
+ const id=await api('desktop-batch',{Direction,ProfileID,Bucket,ConnectionIdentity,Count});
+ if(!id)throw Error('Unable to start transfer review. No transfers were queued.');
+ return id;
+}
+async function finishDesktopBatch(ID,Folders,Failed,Skipped,Stopped){
+ try{await api('desktop-batch',{ID,Folders,Failed,Skipped,Stopped});return ''}
+ catch{return 'Unable to finish batch tracking. Check Tasks before retrying.'}
 }
 function message(s){$('message').textContent=s;$('message').className=/credential cleanup (?:is )?pending/i.test(s)?'status-warning':/failed|error|unable|could not|denied/i.test(s)?'status-error':/completed|saved|deleted|created/i.test(s)?'status-success':''}function action(fn){return async()=>{try{await fn()}catch(e){message(e.message)}}}function button(text,fn){const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=action(async()=>{await fn()});return b}function formatBytes(value){
  const bytes=Math.max(0,Number(value)||0),units=['B','KiB','MiB','GiB','TiB'];
@@ -594,9 +604,14 @@ $('upload-form').onsubmit=async e=>{
  uploading=true;uploadStop=false;let queued=0;const errors=[];
  const target={...uploadTarget},items=uploadItems.slice();$('upload-error').textContent='';renderUpload();
  const markers=new Set(),reviewedSelection=selectionRevision;
+ let batchID,trackingError='';
+ if(desktopShell){
+  try{batchID=await beginDesktopBatch('upload',target,items.length)}
+  catch(error){uploading=false;renderUpload();$('upload-error').textContent=error.message;revealUploadReview();return}
+ }
  // The draft is locked during submission. Update just the changing cell,
  // so a full 1,000-item batch only renders the table on entry and exit.
- for(const [index,item] of items.entries()){
+ try{for(const [index,item] of items.entries()){
   if(uploadStop)break;
   const status=$('upload-rows').children[index].children[3];
   item.status='Preparing…';status.textContent=status.title=item.status;
@@ -610,16 +625,16 @@ $('upload-form').onsubmit=async e=>{
     key+=segment+'/';
     if(markers.has(key))continue;
     if(uploadStop)break;
-    await api('upload-folder',{...target,Key:key});
+    await api('upload-folder',{...target,Key:key},undefined,batchID);
     markers.add(key);
    }
    if(uploadStop){item.status='Ready';break}
    if(item.folder){item.status='Created';status.textContent=status.title=item.status;continue}
    let transferID;
-   if(item.ticket)transferID=await api('upload-local',{...target,Key:target.Prefix+item.path,Ticket:item.ticket});
+   if(item.ticket)transferID=await api('upload-local',{...target,Key:target.Prefix+item.path,Ticket:item.ticket},undefined,batchID);
    else{
     const query=new URLSearchParams({profile:target.ProfileID,bucket:target.Bucket,key:target.Prefix+item.path,identity:target.ConnectionIdentity});
-    const response=await fetch('/api/upload?'+query,{method:'POST',headers:{Authorization:'Bearer '+session,'Content-Type':'application/octet-stream'},body:item.file});
+    const response=await fetch('/api/upload?'+query,{method:'POST',headers:{Authorization:'Bearer '+session,'Content-Type':'application/octet-stream',...batchHeaders(batchID)},body:item.file});
     if(!response.ok)throw Error((await response.text()).trim()||'Upload could not be prepared');
     transferID=await response.json();
    }
@@ -627,8 +642,11 @@ $('upload-form').onsubmit=async e=>{
    item.status='Queued';queued++;
   }catch(error){item.status='Failed';errors.push(item.path+': '+error.message)}
   status.textContent=status.title=item.status;
+ }}finally{
+  if(batchID)trackingError=await finishDesktopBatch(batchID,items.filter(item=>item.status==='Created').length,errors.length,0,uploadStop);
+  uploading=false;
  }
- uploading=false;uploadItems=uploadItems.filter(item=>item.status!=='Queued'&&item.status!=='Created');renderUpload();
+ uploadItems=uploadItems.filter(item=>item.status!=='Queued'&&item.status!=='Created');renderUpload();
  if(!uploadItems.length)closeUpload();
  else $('upload-error').textContent=(uploadStop?'Stopped adding uploads. Already queued transfers continue in Tasks.\n':'')+errors.join('\n');
  // Finalize this draft before awaiting status refresh: the user can now open a
@@ -641,6 +659,7 @@ $('upload-form').onsubmit=async e=>{
   try{const hint=await refreshAfterUpload(reviewedSelection===selectionRevision);if(!errors.length)message('Folder upload completed. '+hint)}
   catch(e){message('Folder listing refresh failed: '+e.message)}
  }
+ if(trackingError&&uploadGeneration===finishedGeneration)message(trackingError);
 };
 async function refreshAfterUpload(resetSelection){
  // Don't replace multiple loaded pages with the first page, or supersede
@@ -850,7 +869,12 @@ $('save-form').onsubmit=async e=>{
  const names=saveTransfer.map(t=>t.Relative||(batch?t.Key.split('/').pop():$('save-name').value));
  if(new Set(names).size!==names.length){$('save-error').textContent='Some selected files have the same filename. Download those separately to choose different names.';return}
  saveStop=false;savingDownload=true;updateSaveControls();$('save-error').textContent='';
- const remaining=[],errors=[];let queued=0,folders=0;
+ const remaining=[],errors=[];let queued=0,folders=0,skipped=0,batchID,trackingError='';
+ try{
+ if(desktopShell){
+  try{batchID=await beginDesktopBatch('download',saveTransfer[0],saveTransfer.length)}
+  catch(error){$('save-error').textContent=error.message;errors.push(error.message);return}
+ }
  try{for(let i=0;i<saveTransfer.length;i++){
   if(saveStop){for(const item of saveTransfer.slice(i))remaining.push(item);break}
   if(batch)$('save-progress').textContent='Preparing '+(i+1)+' of '+saveTransfer.length;
@@ -860,14 +884,16 @@ $('save-form').onsubmit=async e=>{
     ...(t.Relative?{Relative:t.Relative}:{Name:names[i]})};
   const route=windowsSave?'desktop-save-item':'download';
   try{
-   const result=await api(route,request);
+   const result=await api(route,request,undefined,batchID);
    if(result.NeedsOverwrite){
-    if(saveStop||!await askQuestion('Replace the existing file?',result.Path,'Replace','Skip',batch?stopAddingDownloads:null)){remaining.push(t);continue}
-    await api(route,windowsSave?{...request,Confirmation:result.Confirmation}:{...request,Overwrite:true});
+    if(saveStop||!await askQuestion('Replace the existing file?',result.Path,'Replace','Skip',batch?stopAddingDownloads:null)){if(!saveStop)skipped++;remaining.push(t);continue}
+    await api(route,windowsSave?{...request,Confirmation:result.Confirmation}:{...request,Overwrite:true},undefined,batchID);
    }
    if(t.Folder)folders++;else queued++;
   }
   catch(e){remaining.push(t);errors.push(t.Key+': '+e.message)}
+ }}finally{
+  if(batchID)trackingError=await finishDesktopBatch(batchID,folders,errors.length,skipped,saveStop);
  }
  saveTransfer=remaining;saveBucket='';
  if(!remaining.length)closeSaveDownload();
@@ -876,7 +902,7 @@ $('save-form').onsubmit=async e=>{
   if(saveStop)errors.unshift('Stopped adding downloads. Already queued transfers continue in Tasks.');
   $('save-error').textContent=errors.length?errors.join(' · '):'Existing files were skipped. Cancel or choose another destination.';
  }
- message(queued+' download'+(queued===1?'':'s')+' queued'+(folders?' · '+folders+' folders prepared':'')+(errors.length?' · '+errors.join(' · '):''));await transfers();
+ message(trackingError||queued+' download'+(queued===1?'':'s')+' queued'+(folders?' · '+folders+' folders prepared':'')+(errors.length?' · '+errors.join(' · '):''));await transfers();
  }finally{
   savingDownload=false;updateSaveControls();
   if($('save-dialog').open){

@@ -265,7 +265,8 @@ func TestDesktopWindowSmoke(t *testing.T) {
 	if _, err := app.SaveProfile(connection, credentials); err != nil {
 		t.Fatal(err)
 	}
-	fixtureJSON, _ := json.Marshal(map[string]any{"ProfileID": profile.ID, "ConnectionIdentity": profile.Identity, "Path": dir, "Large": large})
+	taskbarTest := os.Getenv("HARBOR_TASKBAR_TEST") == "1"
+	fixtureJSON, _ := json.Marshal(map[string]any{"ProfileID": profile.ID, "ConnectionIdentity": profile.Identity, "Path": dir, "Large": large, "Taskbar": taskbarTest})
 	// Exercise the fallback for files and the native result path for folders.
 	// Neither route should display an unattended OS dialog in this smoke test.
 	folderAttempt := 0
@@ -330,7 +331,19 @@ func TestDesktopWindowSmoke(t *testing.T) {
 	result := make(chan string, 1)
 	ready := make(chan struct{}, 1)
 	closed := make(chan struct{})
+	windowContext := make(chan context.Context, 1)
 	opts.AssetServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if taskbarTest && r.URL.Path == "/desktop-test-progress" {
+			ctx := <-windowContext
+			defer func() { windowContext <- ctx }()
+			err := checkTaskbar(ctx, r.URL.Query().Get("state"))
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		// Route the initial Save location to the test directory so the
 		// fixture never enumerates personal Downloads or writes there.
 		if r.URL.Path == "/api/save-locations" {
@@ -355,6 +368,7 @@ func TestDesktopWindowSmoke(t *testing.T) {
 		base.ServeHTTP(w, r)
 	})
 	opts.OnStartup = func(ctx context.Context) {
+		windowContext <- ctx
 		go func() {
 			timer := time.NewTimer(30 * time.Second)
 			defer timer.Stop()
@@ -411,6 +425,11 @@ func TestDesktopWindowSmoke(t *testing.T) {
    throw Error('Transfer timed out');
   };
   const get=id=>document.getElementById(id);
+  const taskbar=async state=>{
+   if(!fixture.Taskbar)return;
+   const response=await fetch('/desktop-test-progress?state='+state);
+   if(!response.ok)throw Error(await response.text());
+  };
   const until=async(test,problem)=>{
    for(let i=0;i<120;i++){
     if(await test())return;
@@ -537,6 +556,7 @@ func TestDesktopWindowSmoke(t *testing.T) {
   await until(()=>get('save-dialog').open&&!saveFolderPending,'Repeat download did not open Save');
   get('save-confirm').click();
   await until(()=>get('question-dialog').open,'Missing overwrite review');
+  await taskbar('reviewing');
   if(document.activeElement!==get('question-no')||!get('question-text').textContent.endsWith('note.txt'))throw Error('Unsafe default replacement action');
   get('question-no').click();
   await until(()=>!savingDownload,'Could not skip existing file');
@@ -573,16 +593,20 @@ func TestDesktopWindowSmoke(t *testing.T) {
   const findTask=async(id)=>(await api('transfers')).find(t=>t.ID===id);
   const task=await api('download',{...fixture,Bucket:'bucket',Key:'stop-sample.txt',Name:'stop-sample.txt'});
   await until(async()=>(await findTask(task.ID))?.Done>0,'Stop test download did not start');
+  await taskbar('running');
   await until(async()=>{await transfers();return !get('stop-all-tasks').disabled},'Stop All stayed disabled');
   get('stop-all-tasks').click();
   await until(async()=>(await findTask(task.ID))?.Status==='stopped','Stop All did not stop the transfer');
   await until(async()=>{await transfers();return !get('start-all-tasks').disabled},'Start All stayed disabled after Stop');
   get('task-filters').querySelector('[data-filter=stopped]').click();
   if(!get('transfers').querySelector('.transfer-row[data-id="'+task.ID+'"]:not([hidden])'))throw Error('Stopped filter hid the stopped task');
+  await taskbar('paused');
   get('start-all-tasks').click();
   await wait(task.ID);
+  await taskbar('clear');
   const cancelTask=await api('download',{...fixture,Bucket:'bucket',Key:'cancel-sample.txt',Name:'cancel-sample.txt'});
   await until(async()=>(await findTask(cancelTask.ID))?.Done>0,'Cancel test download did not start');
+  await taskbar('running');
   await until(async()=>{await transfers();return !get('cancel-all-tasks').disabled},'Cancel All stayed disabled');
   get('cancel-all-tasks').click();
   await until(()=>get('question-dialog').open,'Cancel All did not open the shared review');
@@ -594,6 +618,7 @@ func TestDesktopWindowSmoke(t *testing.T) {
   await until(()=>get('question-dialog').open,'Cancel All review did not reopen');
   get('question-yes').click();
   await until(async()=>(await findTask(cancelTask.ID))?.Status==='cancelled','Cancel All did not cancel the active download');
+  await taskbar('clear');
  }catch(e){result=e.message}
  await fetch('/desktop-test-result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
 })()`)

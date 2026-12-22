@@ -121,6 +121,7 @@ type App struct {
 	transferTuning   *appTransferTuning
 	profiles         []Profile
 	transfers        map[string]*Transfer
+	batches          *batchTracker
 	transferOrder    []string
 	deletePlans      map[string]*deletePlan
 	activeDeletes    map[string]*deletePlan
@@ -652,6 +653,10 @@ func (a *App) Browse(profileID, bucket, prefix, token string, expected ...string
 	return page, nil
 }
 func (a *App) QueueDownload(profile, bucket, key string, target ...downloadTarget) (string, error) {
+	return a.queueBatchDownload(nil, profile, bucket, key, target...)
+}
+
+func (a *App) queueBatchDownload(batch *transferBatch, profile, bucket, key string, target ...downloadTarget) (string, error) {
 	if err := a.transferShutdownError(); err != nil {
 		return "", err
 	}
@@ -670,7 +675,7 @@ func (a *App) QueueDownload(profile, bucket, key string, target ...downloadTarge
 	if e != nil {
 		return "", e
 	}
-	return a.queueTransferBound("download", profile, bucket, key, filepath.Join(dir, "download-"+id()), identity, target...)
+	return a.queueBatchTransfer(batch, "download", profile, bucket, key, filepath.Join(dir, "download-"+id()), identity, target...)
 }
 func (a *App) queue(direction, profile, bucket, key, path string, target ...downloadTarget) string {
 	transferID, _ := a.queueTransfer(direction, profile, bucket, key, path, target...)
@@ -681,6 +686,13 @@ func (a *App) queueTransfer(direction, profile, bucket, key, path string, target
 }
 
 func (a *App) queueTransferBound(direction, profile, bucket, key, path, expected string, target ...downloadTarget) (string, error) {
+	return a.queueBatchTransfer(nil, direction, profile, bucket, key, path, expected, target...)
+}
+
+func (a *App) queueBatchTransfer(batch *transferBatch, direction, profile, bucket, key, path, expected string, target ...downloadTarget) (string, error) {
+	if err := batch.check(direction, profile, bucket, expected); err != nil {
+		return "", err
+	}
 	// Reject shutdown before waiting for settings or credential operations.
 	// Never hold a.mu while acquiring profileMu; admission is rechecked below.
 	if err := a.transferShutdownError(); err != nil {
@@ -716,6 +728,7 @@ func (a *App) queueTransferBound(direction, profile, bucket, key, path, expected
 	}
 	a.transfers[t.ID] = t
 	a.transferOrder = append(a.transferOrder, t.ID)
+	a.trackTransferLocked(batch, t)
 	a.launchTransferLocked(t)
 	a.mu.Unlock()
 	return t.ID, nil
@@ -1195,6 +1208,13 @@ func (a *App) DeleteProfile(profileID string) error {
 	a.profiles = append(a.profiles[:index], a.profiles[index+1:]...)
 	if a.journalEnabled {
 		a.mu.Lock()
+		if a.batches != nil {
+			for token, batch := range a.batches.live {
+				if batch.profile == profileID {
+					delete(a.batches.live, token)
+				}
+			}
+		}
 		for tid, t := range a.transfers {
 			if t.ProfileID == profileID {
 				if err := os.Remove(t.Path); err != nil && !os.IsNotExist(err) {

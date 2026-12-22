@@ -18,6 +18,9 @@ import (
 // Use conditional writes even for parent markers. A pre-existing marker can
 // have its own metadata and must never be replaced by a folder upload.
 func (a *App) ensureUploadFolder(ctx context.Context, profile, bucket, key, identity string) error {
+	if err := requestBatch(ctx).check("upload", profile, bucket, identity); err != nil {
+		return err
+	}
 	if bucket == "" || identity == "" || len(key) > 1024 || len(key) < 2 || !strings.HasSuffix(key, "/") {
 		return errors.New("Choose a folder on the current connection")
 	}
@@ -34,7 +37,8 @@ func (a *App) ensureUploadFolder(ctx context.Context, profile, bucket, key, iden
 	}
 	_, err = c.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String(key), Body: strings.NewReader(""), ContentLength: aws.Int64(0), IfNoneMatch: aws.String("*")})
 	var response *smithyhttp.ResponseError
-	if errors.As(err, &response) && response.HTTPStatusCode() == 412 {
+	if err == nil || errors.As(err, &response) && response.HTTPStatusCode() == 412 {
+		a.noteFolder(ctx)
 		return nil
 	}
 	return err
@@ -118,6 +122,9 @@ func treeDirectories(root *os.Root, dir string, create bool) error {
 }
 
 func (a *App) queueTreeEntry(ctx context.Context, profile, bucket, key, directory, rel string, overwrite bool, identity string) (SaveResult, error) {
+	if err := requestBatch(ctx).check("download", profile, bucket, identity); err != nil {
+		return SaveResult{}, err
+	}
 	if identity == "" || bucket == "" || !filepath.IsAbs(directory) || (key != rel && !strings.HasSuffix(key, "/"+rel)) {
 		return SaveResult{}, errors.New("Invalid download destination or connection")
 	}
@@ -136,7 +143,11 @@ func (a *App) queueTreeEntry(ctx context.Context, profile, bucket, key, director
 	directory = filepath.Clean(directory)
 	dest := filepath.Join(directory, name)
 	if strings.HasSuffix(rel, "/") {
-		return SaveResult{Path: dest}, treeDirectories(root, name, true)
+		if err := treeDirectories(root, name, true); err != nil {
+			return SaveResult{}, err
+		}
+		a.noteFolder(ctx)
+		return SaveResult{Path: dest}, nil
 	}
 	if err = treeDirectories(root, filepath.Dir(name), true); err != nil {
 		return SaveResult{}, err
@@ -151,7 +162,7 @@ func (a *App) queueTreeEntry(ctx context.Context, profile, bucket, key, director
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return SaveResult{}, e
 	}
-	id, err := a.QueueDownload(profile, bucket, key, downloadTarget{Path: dest, Root: directory, Overwrite: overwrite, ConnectionIdentity: identity})
+	id, err := a.queueBatchDownload(requestBatch(ctx), profile, bucket, key, downloadTarget{Path: dest, Root: directory, Overwrite: overwrite, ConnectionIdentity: identity})
 	return SaveResult{ID: id, Path: dest}, err
 }
 

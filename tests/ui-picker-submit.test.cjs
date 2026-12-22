@@ -81,6 +81,7 @@ function fixtureAPI() {
  };
  fixture.confirm = text => { fixture.confirmations.push(text); return true; };
  fixture.fetch = async (url, options) => {
+  if(options.headers['X-Harbor-Batch'])(fixture.entries??=[]).push([url.split('?')[0],options.headers['X-Harbor-Batch']]);
   if (url.startsWith('/api/upload?')) {
    const query = new URL(url, 'http://localhost').searchParams;
    const request = {ProfileID:query.get('profile'),Bucket:query.get('bucket'),Key:query.get('key'),ConnectionIdentity:query.get('identity'),file:options.body};
@@ -102,7 +103,10 @@ function fixtureAPI() {
    (fixture.info ??= []).push(request);
    value = fixture.onInfo ? await fixture.onInfo(request) : {Rows:[[request.Kind,'example value']]};
   }
-  else if (route === 'desktop-save-pick') {
+  else if (route === 'desktop-batch') {
+   (fixture.batches??=[]).push(request);
+   value=fixture.onBatch?await fixture.onBatch(request):request.ID?'':'review-'+fixture.batches.length;
+  } else if (route === 'desktop-save-pick') {
    (fixture.savePicks??=[]).push(request);
    value=fixture.onSavePick?await fixture.onSavePick(request):{Unavailable:true};
   } else if(route==='desktop-save-item'){
@@ -577,15 +581,53 @@ test('native Stop batch retains unqueued entries and original review indices',as
  await vm.runInContext("saveDownload(['A','B','C'].map(Key=>({Key,ProfileID:profile,Bucket:bucket,ConnectionIdentity:listingContext.ConnectionIdentity})))",context);
  get('save-confirm').click();await settle();get('question-stop').click();await settle();
  assert.deepEqual(fixture.downloads.map(x=>x.Index),[0,1]);assert.match(get('save-summary').textContent,/2 files/);
+ assert.equal(fixture.batches[0].Count,3);
+ assert.deepEqual(fixture.batches[1],{ID:'review-1',Folders:0,Failed:0,Skipped:0,Stopped:true});
  fixture.onSaveItem=null;get('save-confirm').click();await settle();
  assert.deepEqual(fixture.downloads.map(x=>x.Index),[0,1,1,2]);assert.equal(get('save-dialog').open,false);
+ assert.equal(fixture.batches[2].Count,2);
+ assert.deepEqual(fixture.entries.map(x=>x[1]),['review-1','review-1','review-3','review-3']);
+});
+test('desktop batch stays open during overwrite review and records Skip and preparation failures',async()=>{
+ const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
+ fixture.onSavePick=()=>({ID:'tree',Path:'C:\\dest'});
+ fixture.onSaveItem=r=>{
+  if(r.Index===1)return {NeedsOverwrite:true,Path:'B',Confirmation:'review'};
+  if(r.Index===2)throw Error('changed destination');
+  return {ID:'ok'};
+ };
+ await vm.runInContext("saveDownload(['A','B','C'].map(Key=>({Key,ProfileID:profile,Bucket:bucket,ConnectionIdentity:listingContext.ConnectionIdentity})))",context);
+ get('save-confirm').click();await settle();
+ assert.equal(fixture.batches.length,1,'no end while the question is open');
+ get('question-no').click();await settle();
+ assert.deepEqual(fixture.batches[1],{ID:'review-1',Folders:0,Failed:1,Skipped:1,Stopped:false});
+ assert.ok(get('save-dialog').open);
+ assert.equal(fixture.entries.length,3);
+ assert.ok(fixture.entries.every(([url,token])=>url==='/api/desktop-save-item'&&token==='review-1'));
+});
+test('a failed batch start leaves the upload draft intact, and a failed finish never resubmits it',async()=>{
+ const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
+ get('upload').click();await settle();
+ vm.runInContext("addUploadFiles([emptyUploadFolder('Tree/Empty'),{file:{name:'a.txt',size:1},path:'Tree/a.txt',ticket:'grant'}])",context);
+ fixture.onBatch=()=>{throw Error('stale connection')};
+ await get('upload-form').onsubmit({preventDefault(){}});
+ assert.equal(get('upload-rows').children.length,2);
+ assert.equal(fixture.entries,undefined);assert.match(get('upload-error').textContent,/stale connection/);
+ fixture.onBatch=request=>{if(request.ID)throw Error('disconnected');return 'second'};
+ await get('upload-form').onsubmit({preventDefault(){}});
+ assert.equal(fixture.uploads.length,1);
+ assert.deepEqual(fixture.entries.map(r=>r[1]),['second','second','second']);
+ assert.deepEqual(fixture.batches[2],{ID:'second',Folders:1,Failed:0,Skipped:0,Stopped:false});
+ assert.equal(get('upload-dialog').open,false);assert.match(get('message').textContent,/Check Tasks/);
 });
 test('Save folder buttons navigate without submitting; Save here queues the chosen folder (DOM activation model)', async () => {
  const {document, fixture} = await modelFixture(); await exerciseSave(document, fixture, assert.ok);
+ assert.equal(fixture.batches,undefined);assert.equal(fixture.entries,undefined);
 });
 
 test('Upload file and folder buttons wait for explicit Upload (DOM activation model)', async () => {
  const {document, fixture} = await modelFixture(); await exerciseUpload(document, fixture, assert.ok);
+ assert.equal(fixture.batches,undefined);assert.equal(fixture.entries,undefined);
 });
 
 function findChromium() {

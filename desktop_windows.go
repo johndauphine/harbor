@@ -110,7 +110,9 @@ func desktopOptionsWithPickers(app *App, choose windowsPickers) *options.App {
 		OnDomReady: func(ctx context.Context) {
 			showOnce.Do(func() {
 				window = ctx
-				installWindowDrops(ctx, &picker.drops)
+				bar := new(taskbarButton)
+				installWindowHooks(ctx, &picker.drops, bar)
+				app.monitorDesktop(bar.update)
 				close(ready)
 				placed := restoreDesktopWindow(ctx, saved)
 				wailsruntime.WindowShow(ctx)
