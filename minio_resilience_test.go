@@ -643,6 +643,43 @@ func (w *minioWorker) api(t *testing.T, route string, input, output any) {
 			}
 		}
 	}
+	if route == "upload-local" {
+		// Exercise the same local review and single-use grant as the UI. Use
+		// a test-only alias for the fixture's intended object name so large
+		// checkpoint cases don't require a second copy of the source.
+		var fields map[string]string
+		if err = json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		source, key := fields["Path"], fields["Key"]
+		if !safeLocalName(key) {
+			t.Fatal("expected a single fixture filename")
+		}
+		dir, err := os.MkdirTemp(filepath.Dir(source), "review-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Link(source, filepath.Join(dir, key)); err != nil {
+			t.Fatal(err)
+		}
+		fields["Path"], err = filepath.EvalSymlinks(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var location SaveLocations
+		w.api(t, "upload-locations", fields, &location)
+		var entries []uploadEntry
+		w.api(t, "upload-selection", map[string]any{"ProfileID": fields["ProfileID"], "Bucket": fields["Bucket"], "ConnectionIdentity": fields["ConnectionIdentity"], "LocationID": location.LocationID, "Names": []string{key}}, &entries)
+		if len(entries) != 1 || entries[0].Ticket == "" {
+			t.Fatal("missing reviewed upload")
+		}
+		delete(fields, "Path")
+		fields["Ticket"] = entries[0].Ticket
+		raw, err = json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	req, err := http.NewRequest("POST", w.url+"/api/"+route, bytes.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)

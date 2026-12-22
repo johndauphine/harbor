@@ -1,5 +1,7 @@
 # Windows folder upload investigation — 2026-10-17
 
+This report describes an earlier Windows build. The current [shared upload chooser](basic-transfer-workspace.md#local-file-handling) retains Go staging and replaces the native dialogs in this investigation.
+
 The reported case used Add folder on Downloads with eleven files totaling about
 853 MiB. Its first file was a 731 MiB installer. No transfer was queued in the
 original AWS window. Closing and reopening that draft allowed a generated 1 KiB

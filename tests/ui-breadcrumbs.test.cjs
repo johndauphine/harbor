@@ -19,11 +19,11 @@ test('deep paths: drill down, jump to every ancestor and root, clear selection a
  assert.equal(h.crumbs()[3].attributes['aria-current'],'location');assert.equal(h.crumbs()[0].attributes['aria-current'],undefined);
  await h.get('objects').children[1].click();assert.equal(h.get('download').disabled,false);
  await h.crumbs()[2].click();assert.equal(h.requests.at(-1).Prefix,'one/two/');assert.equal(h.requests.at(-1).Token,'');assert.equal(h.get('download').disabled,true);
- await h.get('objects').children[0].click();assert.equal(h.get('path').value,'one/two/child/');
+ await h.get('objects').children[0].ondblclick();assert.equal(h.get('path').value,'one/two/child/');
  await h.crumbs()[1].click();assert.equal(h.get('path').value,'one/');await h.crumbs()[0].click();assert.equal(h.get('path').value,'');assert.equal(h.crumbs().length,1);
 });
 test('spaces, Unicode, percent signs, HTML-like names and repeated slashes preserve exact keys',async()=>{
- const h=await setup();for(const prefix of ['a space/日本語/%2F/<img onerror=x>/','/first//last/','a.b/../tail','simple']){
+ const h=await setup();for(const prefix of ['a space/日本語/%2F/<img onerror=x>/','/first//last/','a.b/../tail/','simple/']){
  await h.go(prefix);const parts=prefix.match(/[^/]*\/|[^/]+$/g)||[];let expected='';const captured=h.crumbs();
  for(let i=0;i<parts.length;i++){expected+=parts[i];await captured[i+1].click();assert.equal(h.requests.at(-1).Prefix,expected);assert.equal(captured[i+1].children.length,0,'labels remain plain text')}
  }
@@ -58,11 +58,16 @@ test('column sorting preserves explicit selection and reports loaded scope',asyn
  await h.get('profiles').children[1].children[0].click();assert.equal(h.get('object-count').textContent,'(0)');assert.equal(h.get('selection-count').textContent,'No file selected');
 });
 
-test('multiple selection survives sorting and refresh; select-all excludes folders',async()=>{
+test('sort and quiet refresh preserve selection, select-all includes loaded folders',async()=>{
  const h=await setup();h.setResponder(async()=>({Objects:[{Key:'a',Size:1},{Key:'b',Size:2},{Key:'folder/',Folder:true}],Next:''}));await h.get('refresh').click();
- await h.get('objects').children[0].click();await h.get('objects').children[1].click();assert.equal(h.get('selection-count').textContent,'2 files selected');assert.equal(h.get('select-all').checked,true);
+ const rows=h.get('objects').children;
+ await rows[1].click();await rows[2].onclick({ctrlKey:true});
+ assert.equal(h.get('selection-count').textContent,'2 files selected');assert.equal(h.get('select-all').indeterminate,true);
  h.get('sort-size').click();await h.context.browse(false,{quiet:true,preserveSelection:true});assert.equal(h.get('selection-count').textContent,'2 files selected');
- h.get('select-all').click();assert.equal(h.get('selection-count').textContent,'No file selected');h.get('select-all').click();assert.equal(h.get('selection-count').textContent,'2 files selected');assert.equal(h.get('objects').children.filter(r=>r.children[0].children[0]?.checked).length,2);
+ h.get('select-all').click();assert.equal(h.get('selection-count').textContent,'2 files and 1 folder selected');
+ assert.equal(h.get('objects').children.filter(r=>r.children[0].children[0]?.checked).length,3);
+ assert.equal(h.get('delete').disabled,true);
+ h.get('select-all').click();assert.equal(h.get('selection-count').textContent,'No file selected');
 });
 test('batch download queues each file once and retains only failed files for retry',async()=>{
  const h=await setup();h.setResponder(async()=>({Objects:[{Key:'a.txt',Size:1},{Key:'b.txt',Size:2}],Next:''}));await h.get('refresh').click();h.get('select-all').click();
@@ -126,18 +131,21 @@ test('edit connection allows direct credential entry while blank fields keep sav
 test('connection menus target their own connection; delete cancel sends no request',async()=>{
  const h=await setup();const row=h.get('profiles').children[1],choices=row.children[1].children[1];
  await choices.children[0].click();assert.equal(h.get('connection-Name').value,'Two');
- let prompt='';h.context.confirm=text=>{prompt=text;return false};await choices.children[1].click();assert.match(prompt,/Two/);assert.match(prompt,/Buckets and files will not be deleted/);assert.equal(h.get('profiles').children.length,2);
+ const pending=choices.children[1].click();
+ assert.equal(h.get('question-dialog').open,true);assert.match(h.get('question-title').textContent,/Two/);
+ assert.match(h.get('question-text').textContent,/Buckets and files will not be deleted/);
+ h.get('question-no').click();await pending;assert.equal(h.get('profiles').children.length,2);
 });
 
 test('bucket menu previews its intended scope and cancel preserves all data',async()=>{
  const h=await setup(),original=h.context.fetch,requests=[];
  h.context.fetch=async(url,options)=>{if(url.endsWith('/preview-delete')){requests.push(JSON.parse(options.body));return{ok:true,json:async()=>({PlanID:'plan-b',Confirmation:'bucket-b',Objects:2,Versions:1,DeleteMarkers:0,MultipartUploads:0,TotalBytes:4,Keys:['a','b']})}}return original(url,options)};
- await h.get('buckets').children[1].children[1].children[1].children[0].click();assert.equal(requests[0].Bucket,'bucket-b');assert.match(h.get('delete-context').textContent,/bucket-b/);assert.equal(h.get('delete-confirm').disabled,true);h.get('delete-cancel').click();assert.equal(h.get('delete-dialog').open,false);assert.equal(h.get('buckets').children.length,2);
+ await h.get('buckets').children[1].children[1].children[1].children[0].click();assert.equal(requests[0].Bucket,'bucket-b');assert.equal(requests[0].ConnectionIdentity,'one-identity');assert.match(h.get('delete-context').textContent,/bucket-b/);assert.equal(h.get('delete-confirm').disabled,true);h.get('delete-cancel').click();assert.equal(h.get('delete-dialog').open,false);assert.equal(h.get('buckets').children.length,2);
 });
 test('bucket deletion requires exact typed name and executes only the bound preview token',async()=>{
  const h=await setup(),original=h.context.fetch,requests=[];
  h.context.fetch=async(url,options)=>{if(url.endsWith('/preview-delete'))return{ok:true,json:async()=>({PlanID:'plan-b',Confirmation:'bucket-b',Objects:0,Versions:0,DeleteMarkers:0,MultipartUploads:0,TotalBytes:0,Keys:[]})};if(url.endsWith('/execute-delete')){requests.push(JSON.parse(options.body));return{ok:true,json:async()=>({Deleted:0,Aborted:0,Failures:[],Completed:true,BucketDeleted:true})}}return original(url,options)};
- await h.context.deleteBucket('one','bucket-b');h.get('delete-confirmation').value='wrong';await h.get('delete-form').onsubmit({preventDefault(){}});assert.equal(requests.length,0);
+ await h.context.deleteBucket('one','bucket-b','one-identity');h.get('delete-confirmation').value='wrong';await h.get('delete-form').onsubmit({preventDefault(){}});assert.equal(requests.length,0);
  h.get('delete-confirmation').value='bucket-b';await h.get('delete-form').onsubmit({preventDefault(){}});assert.equal(requests.length,1);assert.deepEqual(requests[0],{PlanID:'plan-b',Confirmation:'bucket-b'});
 });
 

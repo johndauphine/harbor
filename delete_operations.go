@@ -106,17 +106,6 @@ func validDeleteScope(kind, bucket, prefix string) error {
 	}
 	return nil
 }
-func (a *App) deletionIdentity(profileID string) (string, error) {
-	a.profileMu.Lock()
-	defer a.profileMu.Unlock()
-	for _, p := range a.profiles {
-		if p.ID == profileID {
-			raw, _ := json.Marshal([]any{p.ID, p.Endpoint, p.Region, p.PathStyle, p.CAFile, credentialID(p)})
-			return string(raw), nil
-		}
-	}
-	return "", errors.New("Connection no longer exists")
-}
 
 // deletionBlockedLocked shares transfer admission's mutex, so a queued transfer
 // cannot slip between execution's active-transfer check and its reservation.
@@ -140,7 +129,7 @@ func (a *App) reserveDelete(p *deletePlan) error {
 		}
 	}
 	for _, t := range a.transfers {
-		if t.ProfileID == p.ProfileID && t.Bucket == p.Bucket && (p.Kind == "bucket" || strings.HasPrefix(t.Key, p.Prefix)) && (t.Status == "running" || t.Status == "queued") {
+		if t.ProfileID == p.ProfileID && t.Bucket == p.Bucket && (p.Kind == "bucket" || strings.HasPrefix(t.Key, p.Prefix)) && transferInProgress(t.Status) {
 			return errors.New("Wait for transfers in this scope to finish or cancel them first")
 		}
 	}
@@ -166,7 +155,7 @@ func deleteOperationContext(ctx context.Context, a *App) (context.Context, func(
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	return ctx, func() { cancel(); done() }, nil
 }
-func (a *App) PreviewDelete(ctx context.Context, profile, bucket, prefix, kind string) (DeletePreview, error) {
+func (a *App) PreviewDelete(ctx context.Context, profile, bucket, prefix, kind string, expected ...string) (DeletePreview, error) {
 	var empty DeletePreview
 	if err := validDeleteScope(kind, bucket, prefix); err != nil {
 		return empty, err
@@ -176,17 +165,15 @@ func (a *App) PreviewDelete(ctx context.Context, profile, bucket, prefix, kind s
 		return empty, err
 	}
 	defer done()
-	identity, err := a.deletionIdentity(profile)
+	// Bind the client to the listing that produced the action, including on
+	// retry. A second window may have edited the profile before this preview.
+	var reviewed string
+	if len(expected) > 0 {
+		reviewed = expected[0]
+	}
+	c, identity, err := a.clientSnapshot(ctx, profile, reviewed)
 	if err != nil {
 		return empty, err
-	}
-	c, err := a.client(ctx, profile)
-	if err != nil {
-		return empty, err
-	}
-	current, err := a.deletionIdentity(profile)
-	if err != nil || current != identity {
-		return empty, errors.New("Connection changed; review deletion again")
 	}
 	p := &deletePlan{ProfileID: profile, Identity: identity, DeletePreview: DeletePreview{Kind: kind, Bucket: bucket, Prefix: prefix, Confirmation: prefix, Keys: []string{}}}
 	if kind == "bucket" {
@@ -199,7 +186,7 @@ func (a *App) PreviewDelete(ctx context.Context, profile, bucket, prefix, kind s
 	}
 	reservationID := p.PlanID
 	defer func() { a.mu.Lock(); delete(a.activeDeletes, reservationID); a.mu.Unlock() }()
-	current, err = a.deletionIdentity(profile)
+	current, err := a.connectionIdentity(profile)
 	if err != nil || current != identity {
 		return empty, errors.New("Connection changed; review deletion again")
 	}
@@ -392,23 +379,15 @@ func (a *App) ExecuteDelete(ctx context.Context, planID, confirmation string) (D
 	}
 	delete(a.deletePlans, planID)
 	a.mu.Unlock() // Single-use even if execution fails.
-	identity, err := a.deletionIdentity(p.ProfileID)
-	if err != nil || identity != p.Identity {
-		return result, errors.New("Connection changed after review; nothing deleted")
-	}
-	c, err := a.client(ctx, p.ProfileID)
+	c, _, err := a.clientSnapshot(ctx, p.ProfileID, p.Identity)
 	if err != nil {
 		return result, err
-	}
-	identity, err = a.deletionIdentity(p.ProfileID)
-	if err != nil || identity != p.Identity {
-		return result, errors.New("Connection changed after review; nothing deleted")
 	}
 	if err = a.reserveDelete(p); err != nil {
 		return result, err
 	}
 	defer func() { a.mu.Lock(); delete(a.activeDeletes, p.PlanID); a.mu.Unlock() }()
-	identity, err = a.deletionIdentity(p.ProfileID)
+	identity, err := a.connectionIdentity(p.ProfileID)
 	if err != nil || identity != p.Identity {
 		return result, errors.New("Connection changed after review; nothing deleted")
 	}

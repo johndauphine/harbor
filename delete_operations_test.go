@@ -275,6 +275,33 @@ func TestDeletePlanBucketVersionsMarkersAndMultipart(t *testing.T) {
 		t.Fatal("bucket remains")
 	}
 }
+func TestDeletePreviewRequiresOriginalConnectionBeforeListing(t *testing.T) {
+	for _, kind := range []string{"bucket", "folder"} {
+		t.Run(kind, func(t *testing.T) {
+			a, f := setupDeleteFixture(t)
+			in := map[string]string{"ProfileID": "test", "Bucket": "bucket", "Kind": kind}
+			if kind == "folder" {
+				in["Prefix"] = "folder/"
+			}
+			if w := identityAPI(t, a, "preview-delete", in); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "identity required") {
+				t.Fatalf("missing revision: %d %s", w.Code, w.Body.String())
+			}
+			in["ConnectionIdentity"] = connectionIdentity(a.profiles[0])
+			a.profiles[0].Region = "replacement-region"
+			if w := identityAPI(t, a, "preview-delete", in); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "Connection changed") {
+				t.Fatalf("stale revision: %d %s", w.Code, w.Body.String())
+			}
+			if len(f.calls) != 0 || len(a.deletePlans) != 0 {
+				t.Fatal("stale or missing identity reached storage or created a plan")
+			}
+			in["ConnectionIdentity"] = connectionIdentity(a.profiles[0])
+			if w := identityAPI(t, a, "preview-delete", in); w.Code != http.StatusOK || len(a.deletePlans) != 1 {
+				t.Fatalf("current revision: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
 func TestDeletePlanRejectsInvalidConfirmationExpiredChangedConnectionAndActiveTransfers(t *testing.T) {
 	for _, invalid := range []struct{ kind, prefix string }{{"folder", ""}, {"folder", "/"}, {"folder", "no-trailing-slash"}, {"folder", "bad\x00/"}, {"bucket", "folder/"}, {"other", ""}} {
 		a, f := setupDeleteFixture(t)

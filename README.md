@@ -19,7 +19,9 @@ If you're upgrading, [finish pending transfers and back up your settings](UPGRAD
 
 Verify the ZIP against [SHA256SUMS](https://github.com/johndauphine/harbor/releases/download/v1.1.0/SHA256SUMS), extract it into a new folder, and open `harbor-desktop.exe`. See [platform checks](RELEASE.md#candidate-platform-scope) for details on native ARM64 testing and x64 emulation.
 
-Harbor opens in its own window with standard Windows controls and native file and folder dialogs for uploads. On first launch it fits the window to the usable desktop. Closing Harbor normally saves the position, size, and maximized state in the selected settings database. On the next launch Harbor adjusts the saved bounds to keep the title bar within reach. A minimized window reopens at its normal size.
+Harbor opens in its own window with standard Windows controls. On first launch it fits the window to the usable desktop. Closing Harbor normally saves the position, size, and maximized state in the selected settings database. On the next launch Harbor adjusts the saved bounds to keep the title bar within reach. A minimized window reopens at its normal size.
+
+**Development builds** include the [shared file dialogs, folder transfers, Open and Tasks controls](docs/basic-transfer-workspace.md) described below. The published v1.1.0 desktop ZIPs use native upload pickers and predate these controls. To switch editions with stopped transfers, use matching development builds. Finish or cancel recoverable work before switching to an older release.
 
 ## Linux x64 support
 
@@ -77,8 +79,9 @@ their existing locations and behavior. Closing the window cancels active work
 and waits up to 30 seconds for shutdown and journal persistence; interrupted
 transfers can be reviewed and retried after restart. The same database lock
 prevents browser and desktop instances from opening one store simultaneously.
-Upload selection uses native Windows file and folder dialogs. Download save
-locations retain the in-app picker.
+Both editions use Harbor’s HTML dialogs for local file and folder selection,
+destination review, replacement decisions and new folders. Go stages the
+selected files on the computer running Harbor.
 
 `--db` and `--no-auto-tuning` apply to desktop launches. `--no-browser` selects
 loopback server mode. `--port` applies only to that mode. By default,
@@ -113,17 +116,25 @@ Build: `go build -o harbor .`. Cross-build Windows with `GOOS=windows GOARCH=arm
 
 ## Workspace UI
 
-Choose a saved connection in the left pane or under **Accounts**. The bucket list appears on the left. Select a bucket to see files on the right. Use the pencil beside the breadcrumbs to enter an exact path, or the magnifying glass to find names by prefix. A highlighted search button marks an active filter. Use Clear to remove it. Upload, Download, Delete, New Folder and Refresh sit below the file list. Menu commands open the same review dialogs as their toolbar counterparts.
+Choose a saved connection in the left pane or under **Accounts**. The bucket list appears on the left. Select a bucket to see files on the right. Use the pencil beside the breadcrumbs to enter an exact path, or the magnifying glass to find names by prefix. A highlighted search button marks an active filter. Use Clear to remove it. Upload, Download, Open, Delete, New Folder and Refresh sit below the file list. Menu commands open the same review dialogs as their toolbar counterparts.
 
-**Tasks** opens across the bottom. Filter transfers by status or choose All. Speed estimates use changes between progress updates and disappear after a failed update or five seconds without a sample. An upload can still be awaiting storage confirmation after Harbor has read all bytes. **Properties** shows the full key, size, bucket, ETag and storage class of a selected object. In Properties and the delete review, colored brackets mark the boundaries of keys with leading, trailing or repeated spaces. Copying the key preserves its original text. Use the chevron to collapse the panel. New work and failures reopen Tasks and bring the relevant row into view.
+Click a file or folder once to select it. Double-click a folder or press **Enter** to browse it. Use **Backspace**, the **..** row or the Up button to return. Hold **Ctrl** while clicking to toggle individual entries or **Shift** to select a range. **Ctrl+A** selects all loaded rows, including folders. Right-click within a selection to act on the whole group or outside it to target a single row. Right-click the empty list area to clear the selection. See [Basic transfer controls](docs/basic-transfer-workspace.md) for shortcut, menu and platform details.
+
+Select a single file and use **Open**, double-click it or press **Enter**. Harbor downloads a temporary copy and asks the system to open it in its default application. Changes stay on this computer. Use **Save As** in the other application to keep edits, then review and upload them separately. Use **Download** to choose a permanent destination or save a file that Harbor cannot open automatically. Only open content you trust.
+
+Drag either divider to resize the bucket or bottom pane. Use **View** to hide or restore panes and reset their sizes. **F8** toggles the bottom pane. Pane settings are saved for the current local address.
+
+The bottom pane and **View** menu list **Tasks**, **Permissions**, **Headers**, **Tags**, **Properties**, **Preview**, **Versions** and **Event log**. Use the arrow keys on the tab strip to switch views. The object tabs are read-only and follow the current selection. **Properties** shows the full key, size, bucket, ETag and storage class of a selected object. In Properties and the delete review, colored brackets mark the boundaries of keys with leading, trailing or repeated spaces. Copying the key preserves its original text. Preview displays text or a supported image. Event log shows transfer changes and Open results for this session.
 
 Use **View → Appearance** to choose System, Light or Dark. System follows the operating system's appearance. The preference is saved in this browser for the current local address, so a new port may start in System mode. Transfer tuning is under **Tools → Transfer performance**.
 
-The Upload workspace follows the S3 console's review flow: **Add files**, **Add folder**, or drop files/folders; inspect the file table and exact `s3://` destination, remove unwanted selections, then choose **Upload**. Folder paths are preserved, including the selected parent folder. Zero-byte files are included; empty folders are not. Each batch accepts up to 1,000 files, with the existing 5 GiB limit per file. Duplicate destination paths and oversized files are rejected before upload. The destination stays bound to the reviewed connection, bucket and prefix. The visible overwrite notice is part of the final review; there is no second browser confirmation popup.
+Use **Upload → Upload files** or **Upload → Upload folders**. In the review dialog, add more files or folders, drop items, or remove unwanted entries. Check the exact `s3://` destination and the overwrite notice before choosing **Upload**. Uploads retain the selected top folder and nested paths, including zero-byte files. Harbor creates missing directory markers without replacing existing markers. The in-app chooser includes empty directories. A drag source must expose directory entries for empty directories to survive. The batch limit is 1,000 entries counting files and empty directories, with a 5 GiB limit per file. Duplicate destination paths and oversized files are rejected before upload. The draft stays bound to the reviewed connection, bucket and prefix.
 
 Files are prepared one at a time and then appear in **Tasks** for remote progress, cancellation and retry. **Stop after this file** finishes preparing the current file and leaves later files unqueued; already queued transfers continue. Preparation failures stay in the review table, and retrying the remaining selection does not resend successfully queued files. Cancelling an unsubmitted selection uploads nothing. Browser-selected files must finish preparation before the tab closes; after queuing, Harbor owns a private staged copy for interruption recovery.
 
-The collapsible **Tasks** pane prioritizes failures and active work above completed history. New work or a new problem reveals it; routine polling respects an intentional collapse and preserves focused controls. Rows identify the connection, bucket, full key, direction, real byte progress and recovery warnings. Large uploads count parts acknowledged by storage; smaller uploads count source reads. A full counter remains “Awaiting confirmation” until storage confirms completion. Retry explains whether verified progress can be resumed or the transfer must restart, and reports bytes reused after recovery.
+The **Tasks** filters are **Running**, **Queued**, **Stopped**, **Failed** and **All**. **View → Transfer history** shows completed and cancelled transfers and saved paths. New work or a new problem reveals Tasks. Routine polling respects an intentional collapse and preserves focused controls. Speed estimates expire after five seconds without progress samples. Rows identify the connection, bucket, full key, direction, real byte progress and recovery warnings. Large uploads count parts acknowledged by storage. Smaller uploads count source reads. A full counter remains “Awaiting confirmation” until storage confirms completion.
+
+**Stop All** stops transfers currently running or queued across connections. **Start All** restarts stopped tasks, reusing verified multipart or download ranges when available. Stopped tasks can be started after restarting Harbor. Failed tasks have a separate **Retry** action. **Cancel All** asks for confirmation and cancels the reviewed running, queued and stopped transfers. Completed files and objects stay in place.
 
 ## Verification
 
@@ -222,17 +233,19 @@ On 2026-10-15, browser checks against disposable real MinIO storage passed singl
 
 ## Transfer refresh
 
-The browser automatically refreshes the relevant current listing when an upload or download completes, preserving the selected file if it remains visible. Terminal status changes are reported once, and failed transfers include their error in the status field. Completed downloads show their saved location in the transfer row. Transfers in other buckets do not change the user's current location. Frontend regression check: `node --test tests/ui-transfers.test.cjs` (Node is only required for this developer test).
+An upload that completes in the current listing refreshes it and clears the old selection. A newer selection made during the transfer or refresh survives. Manual Refresh clears selection. Downloads preserve the selection and show the saved location in **Tasks**. Sorting keeps the selected keys and lists folders first. Changes in other buckets leave the current location alone. A terminal status is reported once and failures include the error. Run `node --test tests/ui-transfers.test.cjs tests/ui-picker-submit.test.cjs` to check these rules.
 
-In the Windows desktop edition, **Add files** and **Add folder** use native file pickers. Go stages the selected files directly, avoiding large file bodies in WebView2. Folder selections retain their top-level folder and nested paths. The native picker rejects directory enumeration or metadata errors, symlinks, more than 1,000 files, and files larger than 5 GiB with a visible error. File contents are read during staging. Read failures are reported per file while earlier queued uploads continue. Dragged desktop files larger than 64 MiB must instead be selected through **Add files** or **Add folder**.
+In both editions, **Upload files** and **Upload folders** open the same local chooser. Select multiple rows or choose **Select all**. Use **Open** to go inside a directory or **Add current folder** to include the displayed folder itself. The chooser sends only metadata and selection references to the UI. Go verifies each file before and after staging, including its identity, size and modification time. The chooser excludes links, special files and device paths. Read failures are reported per file while earlier queued uploads continue. For desktop drag-and-drop over 64 MiB per file, use **Add files** or **Add folder** so the bytes stay outside WebView2.
 
 ## Save As
 
-Download opens a folder-and-filename dialog inside Harbor before queuing the selected file. It starts in Downloads, supports Home/Up navigation and an explicit folder path, and prompts before replacing an existing file. Canceling the dialog does not queue a download. The transfer streams to a temporary file in the destination folder and publishes it only on success; progress, cancellation, retry, and the saved location stay in **Tasks**. No second Save file action is needed. Filesystems that do not support hard links may reject creation of new saved files; existing-file replacement uses rename.
+Choose **Download** for files, folders or a mixed selection. Harbor lists each selected folder across all pages before opening Save. Press **Esc** to stop listing. Use **Buckets → Download all files to…** to include the entire bucket, even when viewing a subfolder. The dialog starts in Downloads, supports Home, Up and an explicit path, and allows a new filename for a single file. Folder downloads preserve paths relative to the current location. Unsafe or conflicting local names are rejected. Cancel before saving to leave the destination unchanged. Harbor prompts before replacing a file and keeps skipped items available for another destination.
+
+**Tasks** shows progress, cancellation, retry and saved locations. Harbor stages a partial file under the chosen directory and publishes it after success. New files require hard-link support on the destination filesystem. A confirmed replacement uses rename.
 
 ## Upload picker
 
-Choose **Upload**, then **Add files** or **Add folder**. The Windows app uses native pickers and the web interface uses the browser's pickers. Review the selected files, sizes and exact destination before choosing **Upload**. Harbor stages a private copy of each regular file (up to 5 GiB per file) before background upload. Cancellation, retry and cleanup leave the original files in place. Local file listing and upload endpoints use the same loopback, session, Host, and Origin protections as the other APIs.
+The label and arrow on **Upload** both offer **Upload files** and **Upload folders**. Use **Add files** and **Add folder** to extend the draft before uploading. Both editions use Home, Downloads, Up and an editable local folder path. Cancel returns to the draft without adding items. Review the selected files, sizes and exact destination before choosing **Upload**. Harbor stages a private copy of each regular file (up to 5 GiB per file) before background upload. Cancellation, retry and cleanup leave the original files in place. Local file listing and upload endpoints use the same loopback, session, Host, and Origin protections as the other APIs.
 
 ## Reliability safeguards
 

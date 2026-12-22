@@ -107,7 +107,12 @@ func TestDownloadVerificationCancellationPreservesRecovery(t *testing.T) {
 				t.Fatal("verification retained preparation permit")
 			}
 			if published {
-				valid, err := verifyPublishedDownload(context.Background(), path, cp)
+				root, name, err := tr.downloadRoot()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+				valid, err := verifyPublishedDownload(context.Background(), root, name, cp)
 				if err != nil || !valid {
 					t.Fatalf("published verification could not retry: valid=%v err=%v", valid, err)
 				}

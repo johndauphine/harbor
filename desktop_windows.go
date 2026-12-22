@@ -39,37 +39,12 @@ func runDesktop(dbPath string, noAutoTuning bool) error {
 }
 
 func desktopOptions(app *App) *options.App {
-	var pickerMu sync.Mutex
-	var desktopContext context.Context
-	pick := func(folder bool) ([]desktopUploadFile, error) {
-		pickerMu.Lock()
-		defer pickerMu.Unlock()
-		if desktopContext == nil {
-			return nil, errors.New("Desktop picker is not ready")
-		}
-		var paths []string
-		var err error
-		if folder {
-			var path string
-			path, err = wailsruntime.OpenDirectoryDialog(desktopContext, wailsruntime.OpenDialogOptions{Title: "Choose a folder to upload"})
-			if path != "" {
-				paths = []string{path}
-			}
-		} else {
-			paths, err = wailsruntime.OpenMultipleFilesDialog(desktopContext, wailsruntime.OpenDialogOptions{Title: "Choose files to upload"})
-		}
-		if err != nil {
-			return nil, err
-		}
-		return collectDesktopUploads(app.ctx, paths, folder)
-	}
 	saved := app.loadWindowPreference()
 	var showOnce sync.Once
 	opts := &options.App{
 		Title: "Harbor", Width: windowMinWidth, Height: windowMinHeight,
 		MinWidth: windowMinWidth, MinHeight: windowMinHeight, StartHidden: true,
-		AssetServer: &assetserver.Options{Handler: desktopHandler(app, pick)},
-		OnStartup:   func(ctx context.Context) { pickerMu.Lock(); desktopContext = ctx; pickerMu.Unlock() },
+		AssetServer: &assetserver.Options{Handler: desktopHandler(app)},
 		Windows:     &windows.Options{Theme: windows.SystemDefault, WindowClassName: harborWindowClass},
 		OnDomReady: func(ctx context.Context) {
 			showOnce.Do(func() {

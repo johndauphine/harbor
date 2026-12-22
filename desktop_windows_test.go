@@ -47,6 +47,7 @@ func TestDesktopWindowSmoke(t *testing.T) {
 	large := os.Getenv("HARBOR_DESKTOP_LARGE_TEST") == "1"
 	var uploaded atomic.Bool
 	var largeUploaded atomic.Bool
+	var stopRequests atomic.Int32
 	var partsMu sync.Mutex
 	type part struct {
 		size int64
@@ -56,6 +57,28 @@ func TestDesktopWindowSmoke(t *testing.T) {
 	var largeSource string
 	storage := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		if r.Method == "GET" && (strings.HasSuffix(r.URL.Path, "/cancel-sample.txt") ||
+			strings.HasSuffix(r.URL.Path, "/stop-sample.txt") && stopRequests.Add(1) == 1) {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.Write(payload[:1])
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(15 * time.Second):
+				t.Error("task control did not interrupt the test download")
+			}
+			return
+		}
+		if r.Method == "GET" && q.Get("list-type") == "2" {
+			if q.Get("delimiter") == "/" {
+				fmt.Fprintf(w, "<ListBucketResult><CommonPrefixes><Prefix>Bundle/</Prefix></CommonPrefixes><Contents><Key>desktop.txt</Key><Size>%d</Size></Contents></ListBucketResult>", len(payload))
+			} else if q.Get("prefix") == "Bundle/" {
+				fmt.Fprintf(w, "<ListBucketResult><Contents><Key>Bundle/Empty/</Key><Size>0</Size></Contents><Contents><Key>Bundle/Week/note.txt</Key><Size>%d</Size></Contents></ListBucketResult>", len(payload))
+			} else {
+				http.Error(w, "unexpected listing", 400)
+			}
+			return
+		}
 		if r.Method == "POST" && q.Has("uploads") {
 			fmt.Fprint(w, `<InitiateMultipartUploadResult><UploadId>fixture-upload</UploadId></InitiateMultipartUploadResult>`)
 			return
@@ -140,24 +163,55 @@ func TestDesktopWindowSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := journalFixture(t, filepath.Join(dir, "profiles.db"), &journalVault{values: map[string]string{}})
+	t.Setenv("TEMP", dir)
+	var opened atomic.Bool
+	app.openLocalFile = func(file string) error {
+		data, err := os.ReadFile(file)
+		if err != nil || !bytes.Equal(data, payload) || filepath.Base(file) != "desktop.txt" {
+			return fmt.Errorf("incorrect file delivered to default application")
+		}
+		opened.Store(true)
+		return nil
+	}
 	profile, err := app.SaveProfile(Profile{Name: "Desktop fixture", Region: "us-east-1", Endpoint: storage.URL, PathStyle: true, CAFile: ca}, Secret{AccessKey: "fixture", SecretKey: "fixture"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	fixtureJSON, _ := json.Marshal(map[string]any{"ProfileID": profile.ID, "ConnectionIdentity": profile.Identity, "Path": dir, "Large": large})
 	opts := desktopOptions(app)
-	base := opts.AssetServer.Handler
-	native := desktopHandler(app, func(isFolder bool) ([]desktopUploadFile, error) {
-		return collectDesktopUploads(context.Background(), []string{folder}, true)
+	webviewProfile := filepath.Join(dir, "harbor-webview")
+	opts.Windows.WebviewUserDataPath = webviewProfile
+	// WebView2 can still be flushing the test profile after Wails returns.
+	// Let its processes release their handles before t.TempDir cleans up.
+	t.Cleanup(func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			err := os.RemoveAll(webviewProfile)
+			if err == nil {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("remove temporary WebView2 profile: %v", err)
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
 	})
+	base := opts.AssetServer.Handler
+	// Route local navigation to the fixture in the same chooser as the web build.
+	t.Setenv("USERPROFILE", dir)
 	result := make(chan string, 1)
 	ready := make(chan struct{}, 1)
 	closed := make(chan struct{})
 	opts.AssetServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/desktop-upload-pick" {
-			native.ServeHTTP(w, r)
+		// Route the initial Save location to the test directory so the
+		// fixture never enumerates personal Downloads or writes there.
+		if r.URL.Path == "/api/save-locations" {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]any{"Path": dir, "Home": dir, "Folders": []string{}})
 			return
 		}
+
 		if r.URL.Path == "/desktop-test-result" {
 			var value string
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&value); err != nil {
@@ -214,8 +268,8 @@ func TestDesktopWindowSmoke(t *testing.T) {
  try {
   const profiles=await api('profiles');
   if(!Array.isArray(profiles)||profiles.length!==1)throw Error('Unexpected profiles');
-  const transfers=await api('transfers');
-  if(!Array.isArray(transfers)||transfers.length)throw Error('Unexpected transfers');
+  const initial=await api('transfers');
+  if(!Array.isArray(initial)||initial.length)throw Error('Unexpected transfers');
   if(!document.getElementById('add')||getComputedStyle(document.body).fontFamily==='Times New Roman')throw Error('Frontend assets missing');
   document.getElementById('add').click();
   if(!document.getElementById('connection').open)throw Error('Connection dialog did not open');
@@ -230,11 +284,33 @@ func TestDesktopWindowSmoke(t *testing.T) {
    throw Error('Transfer timed out');
   };
   profile=fixture.ProfileID;bucket='bucket';prefix='';
-  document.getElementById('upload').disabled=false;
+  updateWorkspace();
+  const get=id=>document.getElementById(id);
+  const until=async(test,problem)=>{
+   for(let i=0;i<120;i++){
+    if(await test())return;
+    await new Promise(resolve=>setTimeout(resolve,40));
+   }
+   throw Error(problem+' '+get('message').textContent);
+  };
   document.getElementById('upload').click();
-  if(!nativeUploadPicker)throw Error('Desktop native upload picker was not detected');
-  await document.getElementById('upload-add-folder').onclick();
-  if(document.getElementById('upload-rows').children.length!==11)throw Error('Native picker did not populate files');
+  const menu=document.getElementById('action-menu');
+  if(menu.hidden||menu.children.length!==2)throw Error('Missing upload choices');
+  menu.children[0].click();
+  await until(()=>get('local-items').children.length===11,'File chooser did not list files');
+  get('local-items').children[1].children[0].click();
+  get('local-items').children[3].children[0].click();
+  get('local-add').click();
+  await until(()=>get('upload-rows').children.length===2,'Files did not appear for review');
+  get('upload-cancel').click();
+  if((await api('transfers')).length!==0)throw Error('Cancel queued uploads');
+  get('upload').click();
+  menu.children[1].click();
+  for(let i=0;i<100&&document.getElementById('local-current').disabled;i++)await new Promise(resolve=>setTimeout(resolve,50));
+  if(!document.getElementById('local-dialog').open||document.getElementById('local-path').value!==fixture.Path+'\\Downloads')throw Error('Web folder chooser did not open in the fixture');
+  document.getElementById('local-current').click();
+  for(let i=0;i<100&&document.getElementById('local-dialog').open;i++)await new Promise(resolve=>setTimeout(resolve,50));
+  if(document.getElementById('upload-rows').children.length!==11)throw Error('Web picker did not populate files: '+document.getElementById('local-error').textContent);
   if(!document.getElementById('upload-form').checkValidity())throw Error('Upload form is invalid after folder selection');
   const uploadButton=document.getElementById('upload-confirm');
   const bounds=uploadButton.getBoundingClientRect();
@@ -250,6 +326,72 @@ func TestDesktopWindowSmoke(t *testing.T) {
   for(const upload of uploads)await wait(upload.ID);
   const download=await api('download',{...fixture,Bucket:'bucket',Key:'desktop.txt',Name:'download.txt'});
   await wait(download.ID);
+  await until(()=>!uploading&&!pollingTransfers&&listingState!=='loading','Upload refresh did not finish');
+  await transfers();
+  await browse();
+  const folder=document.getElementById('objects').rows[0];
+  if(folder?.cells[1].title!=='Bundle/')throw Error('Missing folder in desktop listing');
+  folder.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:320,clientY:155}));
+  const save=[...menu.querySelectorAll('button')].find(b=>b.textContent.startsWith('Download'));
+  if(menu.hidden||!save||save.disabled)throw Error('Missing folder download action');
+  save.click();
+  await until(()=>document.getElementById('save-dialog').open&&!saveFolderPending,'Folder download did not open Save');
+  if(document.getElementById('save-path').value!==fixture.Path||!document.getElementById('save-name-label').hidden)throw Error('Wrong folder destination');
+  document.getElementById('save-confirm').click();
+  await until(()=>!document.getElementById('save-dialog').open,'Folder save failed');
+  const nested=(await api('transfers')).find(t=>t.Key==='Bundle/Week/note.txt');
+  if(!nested)throw Error('No nested file transfer');
+  await wait(nested.ID);
+  await transfers();
+  if(!selectedKeys.has('Bundle/'))throw Error('Lost folder selection after download');
+  get('download').click();
+  await until(()=>get('save-dialog').open&&!saveFolderPending,'Repeat download did not open Save');
+  get('save-confirm').click();
+  await until(()=>get('question-dialog').open,'Missing overwrite review');
+  if(document.activeElement!==get('question-no')||!get('question-text').textContent.endsWith('note.txt'))throw Error('Unsafe default replacement action');
+  get('question-no').click();
+  await until(()=>!savingDownload,'Could not skip existing file');
+  get('save-cancel').click();
+  if((await api('transfers')).filter(t=>t.Direction==='download').length!==2)throw Error('Skip queued a replacement');
+  get('new-folder').click();
+  if(!get('folder-dialog').open)throw Error('Missing new folder dialog');
+  get('folder-cancel').click();
+  if(get('dock-tabs').querySelectorAll('[role=tab]').length!==8)throw Error('Missing transfer tabs');
+  get('objects').rows[1].click();
+  get('preview-tab').click();
+  await until(()=>get('preview-view').querySelector('pre')?.textContent==='desktop-fixture-payload','Preview did not show file contents');
+  get('open-object').click();
+  await until(()=>get('message').textContent.includes('Opened a temporary copy'),'Open did not finish');
+  if(get('save-dialog').open||!selectedKeys.has('desktop.txt'))throw Error('Open unexpectedly changed selection or requested a save location');
+  get('events-tab').click();
+  if(!get('events-view').innerText.includes('Opened')||!get('events-view').innerText.includes('desktop.txt'))throw Error('Missing Open event');
+  get('tasks-tab').click();
+  const filters=[...get('task-filters').querySelectorAll('button')];
+  if(filters.map(b=>b.dataset.filter).join(',')!=='running,queued,stopped,failed,all')throw Error('Task filter order differs');
+  const findTask=async(id)=>(await api('transfers')).find(t=>t.ID===id);
+  const task=await api('download',{...fixture,Bucket:'bucket',Key:'stop-sample.txt',Name:'stop-sample.txt'});
+  await until(async()=>(await findTask(task.ID))?.Done>0,'Stop test download did not start');
+  await until(async()=>{await transfers();return !get('stop-all-tasks').disabled},'Stop All stayed disabled');
+  get('stop-all-tasks').click();
+  await until(async()=>(await findTask(task.ID))?.Status==='stopped','Stop All did not stop the transfer');
+  await until(async()=>{await transfers();return !get('start-all-tasks').disabled},'Start All stayed disabled after Stop');
+  get('task-filters').querySelector('[data-filter=stopped]').click();
+  if(!get('transfers').querySelector('.transfer-row[data-id="'+task.ID+'"]:not([hidden])'))throw Error('Stopped filter hid the stopped task');
+  get('start-all-tasks').click();
+  await wait(task.ID);
+  const cancelTask=await api('download',{...fixture,Bucket:'bucket',Key:'cancel-sample.txt',Name:'cancel-sample.txt'});
+  await until(async()=>(await findTask(cancelTask.ID))?.Done>0,'Cancel test download did not start');
+  await until(async()=>{await transfers();return !get('cancel-all-tasks').disabled},'Cancel All stayed disabled');
+  get('cancel-all-tasks').click();
+  await until(()=>get('question-dialog').open,'Cancel All did not open the shared review');
+  if(document.activeElement!==get('question-no'))throw Error('Cancel All did not focus the safe choice');
+  get('question-no').click();
+  await until(()=>!get('cancel-all-tasks').disabled,'Could not dismiss cancellation review');
+  if((await findTask(cancelTask.ID)).Status!=='running')throw Error('Declining review interrupted the transfer');
+  get('cancel-all-tasks').click();
+  await until(()=>get('question-dialog').open,'Cancel All review did not reopen');
+  get('question-yes').click();
+  await until(async()=>(await findTask(cancelTask.ID))?.Status==='cancelled','Cancel All did not cancel the active download');
  }catch(e){result=e.message}
  await fetch('/desktop-test-result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(result)});
 })()`)
@@ -273,11 +415,28 @@ func TestDesktopWindowSmoke(t *testing.T) {
 	if !uploaded.Load() {
 		t.Fatal("upload payload did not reach storage")
 	}
+	if !opened.Load() {
+		t.Fatal("Open did not hand the file to the default application")
+	}
 	if large && !largeUploaded.Load() {
 		t.Fatal("large upload bytes did not reach storage")
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "download.txt"))
 	if err != nil || !bytes.Equal(data, payload) {
 		t.Fatalf("download mismatch: %q, %v", data, err)
+	}
+	data, err = os.ReadFile(filepath.Join(dir, "Bundle", "Week", "note.txt"))
+	if err != nil || !bytes.Equal(data, payload) {
+		t.Fatalf("folder download mismatch: %q, %v", data, err)
+	}
+	data, err = os.ReadFile(filepath.Join(dir, "stop-sample.txt"))
+	if err != nil || stopRequests.Load() != 2 || !bytes.Equal(data, payload) {
+		t.Fatalf("stopped download did not restart correctly: %v, requests=%d", err, stopRequests.Load())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cancel-sample.txt")); !os.IsNotExist(err) {
+		t.Fatalf("cancelled download unexpectedly published a file: %v", err)
+	}
+	if info, err := os.Stat(filepath.Join(dir, "Bundle", "Empty")); err != nil || !info.IsDir() {
+		t.Fatal("empty folder missing from desktop download")
 	}
 }

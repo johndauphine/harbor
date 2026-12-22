@@ -79,7 +79,7 @@ func (a *App) partialDownloadPath(t Transfer) string {
 	}
 	directory := filepath.Dir(t.Path)
 	if t.destination != nil {
-		directory = filepath.Dir(t.destination.Path)
+		directory = t.destination.stagingDirectory()
 	}
 	return filepath.Join(directory, ".harbor-download-"+t.ID+"-"+strconv.FormatUint(epoch, 10))
 }
@@ -132,6 +132,11 @@ func (a *App) recoverTransfers(db *sql.DB) error {
 			rows.Close()
 			return err
 		}
+		if t.Direction == "download" && t.partialPath == "" {
+			// Older cleanup attempts could remove a partial while retaining
+			// obsolete verified ranges. There is no file to resume.
+			t.checkpoint = nil
+		}
 		t.Resumable = t.checkpoint != nil && len(t.checkpoint.Blocks) > 0
 		if !validTransferID(t.ID) || t.ID != key || (t.Direction != "upload" && t.Direction != "download") || t.attempt == 0 || filepath.Dir(t.Path) != a.transferCache || (t.Direction == "upload" && !strings.HasPrefix(filepath.Base(t.Path), "upload-")) || (t.Direction == "download" && !strings.HasPrefix(filepath.Base(t.Path), "download-")) || (t.partialPath != "" && t.partialPath != a.partialDownloadPath(t)) {
 			rows.Close()
@@ -139,8 +144,21 @@ func (a *App) recoverTransfers(db *sql.DB) error {
 		}
 		switch t.Status {
 		case "queued", "running":
-			t.Status = "failed"
-			t.Error = "Interrupted when Harbor stopped. Retry to recover this transfer."
+			if t.userCancelled {
+				t.Status = "cancelled"
+				t.Error = ""
+			} else {
+				t.Status = "failed"
+				t.Error = "Interrupted when Harbor stopped. Retry to recover this transfer."
+			}
+		case "stopping", "stopped", "cancelling":
+			if t.userCancelled || t.Status == "cancelling" {
+				t.Status = "cancelled"
+				t.userCancelled = true
+				t.Error = ""
+			} else {
+				markStopped(&t)
+			}
 		case "failed", "cancelled", "completed":
 		default:
 			rows.Close()
@@ -180,6 +198,9 @@ func (a *App) recoverTransfers(db *sql.DB) error {
 			}
 			t.Resumable = false
 			if retired {
+				if t.Status == "stopped" {
+					t.Status = "failed"
+				}
 				t.Error = identityErr.Error()
 			}
 		}
@@ -247,7 +268,7 @@ func (a *App) cleanupRetiredTransferLocked(t Transfer) error {
 				var c *s3.Client
 				c, err = configuredS3Client(ctx, p, raw)
 				if err == nil {
-					err = a.cleanupMultipartWithClient(ctx, c, t)
+					err = a.cleanupMultipartWithClient(ctx, a.tuneClient(c, p), t)
 				}
 			}
 		}
@@ -278,10 +299,23 @@ func (a *App) removePartial(t *Transfer) error {
 	if t.partialPath != a.partialDownloadPath(*t) {
 		return errors.New("Invalid partial download path")
 	}
-	if err := os.Remove(t.partialPath); err != nil && !os.IsNotExist(err) {
+	root, _, err := t.downloadRoot()
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("Reopen download directory for cleanup: %w", err)
+	}
+	if root != nil {
+		defer root.Close()
+		err = root.Remove(filepath.Base(t.partialPath))
+	}
+	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("Remove interrupted download: %w", err)
 	}
 	t.partialPath = ""
+	if t.Direction == "download" {
+		t.checkpoint = nil
+		t.Resumable = false
+		t.ResumedBytes = 0
+	}
 	return nil
 }
 

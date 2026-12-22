@@ -30,6 +30,34 @@ test('save-folder navigation blocks submission and only the latest success or er
  }
 });
 
+test('stop adding downloads from the progress footer or a conflict retains only the unqueued work',async()=>{
+ for(const stopAtConflict of [false,true]){
+  const h=await setup(),hold=deferred();
+  await h.context.saveDownload(['a','b','c'].map(Key=>({ProfileID:'one',Bucket:'bucket',Key,ConnectionIdentity:'identity-one'})));
+  h.set('download',req=>req.Key==='a'?hold.promise:{Path:req.Key,NeedsOverwrite:true});
+  const saving=h.save();await tick();
+  assert.equal(h.get('save-cancel').disabled,false);assert.match(h.get('save-progress').textContent,/1 of 3/);
+  if(!stopAtConflict)h.get('save-cancel').click();
+  hold.resolve({ID:'first'});await tick();
+  if(stopAtConflict){assert.equal(h.get('question-stop').hidden,false);h.get('question-stop').click()}
+  await saving;
+  assert.deepEqual(h.calls('download').map(r=>r.Key),stopAtConflict?['a','b']:['a']);
+  assert.equal(h.get('save-dialog').open,true);assert.match(h.get('save-error').textContent,/Stopped adding downloads/);
+  const prior=h.calls('download').length;
+  h.set('download',req=>({ID:req.Key}));await h.save();
+  assert.deepEqual(h.calls('download').slice(prior).map(r=>r.Key),['b','c']);
+  assert.equal(h.get('save-dialog').open,false);
+ }
+});
+
+test('a failed Save keeps its custom local filename for retry',async()=>{
+ const h=await setup();await h.openSave();h.get('save-name').value='renamed.txt';
+ h.set('download',()=>{throw Error('Unavailable')});await h.save();
+ assert.equal(h.get('save-name').value,'renamed.txt');
+ h.set('download',()=>({ID:'retry'}));await h.save();
+ assert.equal(h.calls('download').at(-1).Name,'renamed.txt');
+});
+
 test('a superseded save-folder request cannot release the latest request submission guard',async()=>{
  const h=await setup();await h.openSave();const first=deferred(),last=deferred();h.set('save-locations',req=>req.Path==='/first'?first.promise:last.promise);
  const a=h.context.loadSaveFolder('/first'),b=h.context.loadSaveFolder('/last');first.resolve(folder('/first'));await a;

@@ -61,12 +61,19 @@ type Page struct {
 	ConnectionIdentity string
 }
 type downloadTarget struct {
-	Path               string
+	Path string
+	// Only the original, live Open request can launch this temporary copy.
+	OpenCopy bool
+	ETag     string
+	// Root is the user-chosen directory for recursive downloads. Key-derived
+	// subdirectories must never redirect staging or publishing outside it.
+	Root               string
 	Overwrite          bool
 	ConnectionIdentity string
 }
 
 type Transfer struct {
+	OpenCopy           bool `json:",omitempty"`
 	ConnectionIdentity string
 	multipartID        string
 	multipartScope     string
@@ -96,6 +103,7 @@ type Transfer struct {
 	cancel             context.CancelFunc
 }
 type App struct {
+	openLocalFile    func(string) error
 	journalEnabled   bool
 	transferCache    string
 	ctx              context.Context
@@ -104,6 +112,7 @@ type App struct {
 	profileMu        sync.RWMutex
 	closing          bool
 	workers          sync.WaitGroup
+	cleanupSlots     chan struct{}
 	operations       map[string]context.CancelFunc
 	shutdownDone     chan struct{}
 	tuningMu         sync.Mutex
@@ -251,8 +260,10 @@ func (a *App) beginShutdown() <-chan struct{} {
 	for _, t := range a.transfers {
 		if t.cancel != nil {
 			t.cancel()
-		} else if t.Status == "queued" {
+		}
+		if t.Status == "queued" {
 			t.Status = "cancelled"
+			t.cancel = nil
 		}
 	}
 	// No further Add is possible: admission and closing share a.mu.
@@ -686,6 +697,7 @@ func (a *App) queueTransferBound(direction, profile, bucket, key, path, expected
 	t := &Transfer{ConnectionIdentity: identity, attempt: 1, ID: id(), Direction: direction, ProfileID: profile, Bucket: bucket, Key: key, Path: path, Status: "queued", CreatedAt: time.Now()}
 	if len(target) > 0 {
 		t.destination = &target[0]
+		t.OpenCopy = target[0].OpenCopy
 	}
 	a.mu.Lock()
 	if a.closing {
@@ -702,12 +714,8 @@ func (a *App) queueTransferBound(direction, profile, bucket, key, path, expected
 	}
 	a.transfers[t.ID] = t
 	a.transferOrder = append(a.transferOrder, t.ID)
-	a.workers.Add(1)
+	a.launchTransferLocked(t)
 	a.mu.Unlock()
-	go func() {
-		defer a.workers.Done()
-		a.run(t.ID, 1)
-	}()
 	return t.ID, nil
 }
 
@@ -730,144 +738,6 @@ func (a *App) Transfers() []Transfer {
 	}
 	return out
 }
-func (a *App) CancelTransfer(id string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if t := a.transfers[id]; t != nil && (t.Status == "running" || t.Status == "queued") {
-		t.userCancelled = true
-		t.Resumable = false
-		if err := a.persistTransferLocked(t); err != nil {
-			log.Print(err)
-		}
-		if t.cancel != nil {
-			t.cancel()
-		} else if t.Status == "queued" {
-			t.Status = "cancelled"
-			if err := a.persistTransferLocked(t); err != nil {
-				t.Status = "failed"
-				t.Error = err.Error()
-			}
-		}
-	}
-}
-func (a *App) retryErrorLocked(id string) error {
-	if a.closing {
-		return errShuttingDown
-	}
-	t := a.transfers[id]
-	if t != nil && a.deletionBlockedLocked(t.ProfileID, t.Bucket, t.Key) {
-		return errors.New("Deletion is running in this scope; wait before retrying")
-	}
-	if t == nil || (t.Status != "failed" && t.Status != "cancelled") {
-		return errors.New("Only failed or cancelled transfers can be retried")
-	}
-	return nil
-}
-func (a *App) RetryTransfer(id string) error {
-	// Reject invalid requests without waiting for a vault operation. Admission
-	// itself is serialized with profile deletion and rechecked under both locks.
-	a.mu.Lock()
-	preflight := a.retryErrorLocked(id)
-	a.mu.Unlock()
-	if preflight != nil {
-		return preflight
-	}
-	a.profileMu.Lock()
-	defer a.profileMu.Unlock()
-	a.mu.Lock()
-	if err := a.retryErrorLocked(id); err != nil {
-		a.mu.Unlock()
-		return err
-	}
-	t := a.transfers[id]
-	identityErr := error(nil)
-	if t.ConnectionIdentity == "" && a.journalEnabled {
-		identityErr = errUnverifiedTransfer
-	} else if _, err := a.connectionLocked(t.ProfileID, t.ConnectionIdentity); err != nil {
-		identityErr = err
-	}
-	if identityErr != nil {
-		spec := *t
-		a.mu.Unlock()
-		// A changed revision can only retire old recovery state. It must never
-		// authorize resending payload to a newly configured account or endpoint.
-		cleanupErr := a.cleanupRetiredTransferLocked(spec)
-		return errors.Join(identityErr, cleanupErr)
-	}
-	if t.userCancelled && t.checkpoint != nil {
-		spec := *t
-		a.mu.Unlock()
-		cleanup, cancel := context.WithTimeout(a.ctx, 5*time.Second)
-		var err error
-		if spec.multipartID != "" {
-			var selected Profile
-			for _, p := range a.profiles {
-				if p.ID == spec.ProfileID {
-					selected = p
-				}
-			}
-			raw, getErr := a.secretGet(credentialID(selected))
-			err = getErr
-			if err == nil {
-				var c *s3.Client
-				c, err = configuredS3Client(cleanup, selected, raw)
-				if err == nil {
-					err = a.cleanupMultipartWithClient(cleanup, a.tuneClient(c, selected), spec)
-				}
-			}
-		}
-		cancel()
-		if err != nil {
-			return err
-		}
-		if spec.Direction == "download" {
-			err = a.discardDownloadCheckpoint(spec)
-		} else {
-			err = a.storeCheckpoint(spec, nil, "")
-		}
-		if err != nil {
-			return err
-		}
-		a.mu.Lock()
-		if err = a.retryErrorLocked(id); err != nil {
-			a.mu.Unlock()
-			return err
-		}
-		t = a.transfers[id]
-	}
-	if t.checkpoint == nil {
-		if err := a.removePartial(t); err != nil {
-			a.mu.Unlock()
-			return err
-		}
-	}
-	if t.Direction == "upload" && t.multipartID == "" {
-		if _, err := os.Stat(t.Path); err != nil {
-			a.mu.Unlock()
-			return errors.New("Staged upload unavailable; choose the local file again")
-		}
-	}
-	previous := *t
-	t.attempt++
-	t.userCancelled = false
-	t.ResumedBytes = 0
-	attempt := t.attempt
-	t.Status = "queued"
-	t.Done = 0
-	t.Error = ""
-	if err := a.persistTransferLocked(t); err != nil {
-		*t = previous
-		a.mu.Unlock()
-		return err
-	}
-	a.workers.Add(1)
-	a.mu.Unlock()
-	go func() {
-		defer a.workers.Done()
-		a.run(id, attempt)
-	}()
-	return nil
-}
 
 type progressReader struct {
 	io.Reader
@@ -884,12 +754,35 @@ func (a *App) run(id string, attempt uint64) {
 	defer cancel()
 	a.mu.Lock()
 	t := a.transfers[id]
-	// A delayed worker from a cancelled queue entry must not claim its retry.
-	if t == nil || t.attempt != attempt || t.Status != "queued" {
+	// A delayed worker must not claim a newer attempt or another worker's slot.
+	if t == nil || t.attempt != attempt || t.Status != "queued" || t.cancel != nil {
 		a.mu.Unlock()
 		return
 	}
 	t.cancel = cancel
+	a.mu.Unlock()
+
+	// A task waiting for an active slot is still queued. Stop and Cancel
+	// can withdraw it without ever making a storage request.
+	release, admissionErr := a.acquireActiveTransfer(ctx)
+	if release != nil {
+		defer release()
+	}
+	a.mu.Lock()
+	if a.transfers[id] != t || t.attempt != attempt || t.Status != "queued" {
+		a.mu.Unlock()
+		return
+	}
+	if admissionErr != nil || ctx.Err() != nil {
+		t.Status = "cancelled"
+		t.cancel = nil
+		if err := a.persistTransferLocked(t); err != nil {
+			t.Status = "failed"
+			t.Error = err.Error()
+		}
+		a.mu.Unlock()
+		return
+	}
 	t.Status = "running"
 	if err := a.persistTransferLocked(t); err != nil {
 		t.Status = "failed"
@@ -902,28 +795,33 @@ func (a *App) run(id string, attempt uint64) {
 	a.mu.Unlock()
 	err := a.execute(ctx, spec)
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.transfers[id] != t || t.attempt != attempt {
+		a.mu.Unlock()
 		return
 	}
 	t.cancel = nil
-	// Checkpointed engines already atomically committed their terminal state.
-	// A second write must not downgrade that durable success to a retryable error.
 	if t.Status == "completed" {
+		// The checkpointed engine already committed success.
 		if t.Direction == "upload" {
 			_ = os.Remove(t.Path)
 		}
+		a.mu.Unlock()
 		return
 	}
-	if err != nil {
-		t.Status = "failed"
-		t.Error = err.Error()
-		var cleanupErr *multipartCleanupError
-		if ctx.Err() != nil && !errors.As(err, &cleanupErr) {
-			t.Status = "cancelled"
-			t.Error = ""
-		}
-	} else {
+	var cleanupErr *multipartCleanupError
+	cleanupFailed := errors.As(err, &cleanupErr)
+	if err != nil && t.userCancelled && hasCancelledWork(t) && !cleanupFailed {
+		// Cancel may arrive after a stopping worker has decided to keep
+		// its checkpoint. Clean up now that the worker has finished I/O.
+		t.Status = "cancelling"
+		spec := *t
+		a.mu.Unlock()
+		a.finishCancelledTransfer(spec)
+		return
+	}
+	defer a.mu.Unlock()
+	switch {
+	case err == nil:
 		t.Status = "completed"
 		t.Done = t.Total
 		if t.destination != nil {
@@ -931,6 +829,14 @@ func (a *App) run(id string, attempt uint64) {
 			t.SavedAt = time.Now()
 			t.SaveError = ""
 		}
+	case ctx.Err() == nil || cleanupFailed:
+		t.Status = "failed"
+		t.Error = err.Error()
+	case t.Status == "stopping" && !t.userCancelled:
+		markStopped(t)
+	default:
+		t.Status = "cancelled"
+		t.Error = ""
 	}
 	if persistErr := a.persistTransferLocked(t); persistErr != nil {
 		t.Status = "failed"
@@ -979,11 +885,7 @@ func (a *App) execute(ctx context.Context, t Transfer) (resultErr error) {
 			resetTuningAfterValidation(a, ctx, resultErr)
 		}
 	}()
-	release, admissionErr := a.acquireActiveTransfer(ctx)
-	if admissionErr != nil {
-		return admissionErr
-	}
-	defer release()
+
 	c, _, e := a.clientSnapshot(ctx, t.ProfileID, t.ConnectionIdentity)
 	if e != nil {
 		return e
@@ -1054,9 +956,17 @@ func (a *App) execute(ctx context.Context, t Transfer) (resultErr error) {
 		rangeFallback = true
 		t.checkpoint, t.partialPath = nil, ""
 	}
-	v, e := c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(t.Bucket), Key: aws.String(t.Key)})
+	request := &s3.GetObjectInput{Bucket: aws.String(t.Bucket), Key: aws.String(t.Key)}
+	if t.destination != nil && t.destination.ETag != "" {
+		request.IfMatch = aws.String(t.destination.ETag)
+	}
+	v, e := c.GetObject(ctx, request)
 	if e != nil {
 		return e
+	}
+	if request.IfMatch != nil && v.ETag != nil && *v.ETag != *request.IfMatch {
+		v.Body.Close()
+		return errors.New("The selected file changed. Refresh the listing and try again")
 	}
 	if a.journalEnabled && !rangeFallback && aws.ToInt64(v.ContentLength) >= parallelDownloadThreshold && aws.ToString(v.ETag) != "" {
 		v.Body.Close()
@@ -1072,35 +982,34 @@ func (a *App) execute(ctx context.Context, t Transfer) (resultErr error) {
 	}
 	defer v.Body.Close()
 	total(aws.ToInt64(v.ContentLength))
-	directory := filepath.Dir(t.Path)
-	if t.destination != nil {
-		directory = filepath.Dir(t.destination.Path)
+	root, name, e := t.downloadRoot()
+	if e != nil {
+		return e
 	}
-	var f *os.File
-	var tmp string
+	defer root.Close()
+	tmp := ".harbor-download-" + id()
 	if a.journalEnabled {
-		tmp = a.partialDownloadPath(t)
-		if e = a.setPartial(t, tmp); e != nil {
+		path := a.partialDownloadPath(t)
+		tmp = filepath.Base(path)
+		if e = a.setPartial(t, path); e != nil {
 			return e
 		}
-		f, e = os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if e != nil {
-			_ = a.setPartial(t, "")
-			return e
-		}
-	} else {
-		f, e = os.CreateTemp(directory, ".harbor-download-*")
-		if e != nil {
-			return e
-		}
-		tmp = f.Name()
+	}
+	f, e := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
+		_ = a.setPartial(t, "")
+		return e
 	}
 	defer func() {
-		if err := os.Remove(tmp); err == nil || os.IsNotExist(err) {
+		if err := root.Remove(tmp); err == nil || os.IsNotExist(err) {
 			_ = a.setPartial(t, "")
 		}
 	}()
-	_, e = io.Copy(f, &progressReader{Reader: v.Body, update: update})
+	written, e := io.Copy(f, &progressReader{Reader: v.Body, update: update})
+	if e == nil && (v.ContentLength == nil || *v.ContentLength < 0) {
+		// A chunked response has no known total until the body reaches EOF.
+		total(written)
+	}
 	if e == nil {
 		e = f.Sync()
 	}
@@ -1114,23 +1023,15 @@ func (a *App) execute(ctx context.Context, t Transfer) (resultErr error) {
 	if e = ctx.Err(); e != nil {
 		return e
 	}
-	if t.destination != nil {
-		if t.destination.Overwrite {
-			e = os.Rename(tmp, t.destination.Path)
-		} else {
-			e = os.Link(tmp, t.destination.Path)
-		}
-	} else {
-		e = os.Rename(tmp, t.Path)
-	}
+	e = t.publishDownload(root, tmp, name)
 	if e == nil {
-		a.observeUsefulTransfer(ctx, aws.ToInt64(v.ContentLength), started)
+		a.observeUsefulTransfer(ctx, written, started)
 	}
 	return e
 }
 
 // CreateFolder writes an S3 folder marker without replacing an existing object.
-func (a *App) CreateFolder(profile, bucket, prefix, name string) (string, error) {
+func (a *App) CreateFolder(profile, bucket, prefix, name string, expected ...string) (string, error) {
 	name = strings.TrimSpace(name)
 	if bucket == "" {
 		return "", errors.New("Choose a bucket first")
@@ -1152,7 +1053,11 @@ func (a *App) CreateFolder(profile, bucket, prefix, name string) (string, error)
 	defer releaseMutation()
 	ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
 	defer cancel()
-	c, err := a.client(ctx, profile)
+	identity := ""
+	if len(expected) > 0 {
+		identity = expected[0]
+	}
+	c, _, err := a.clientSnapshot(ctx, profile, identity)
 	if err != nil {
 		return "", err
 	}
@@ -1223,7 +1128,7 @@ func (a *App) DeleteProfile(profileID string) error {
 			a.mu.Unlock()
 			return errors.New("Retry this connection’s pending multipart cleanup before deleting it")
 		}
-		if t.ProfileID == profileID && (t.Status == "running" || t.Status == "queued") {
+		if t.ProfileID == profileID && transferInProgress(t.Status) {
 			a.mu.Unlock()
 			return errors.New("Wait for this connection’s transfers to finish or cancel them before deleting it")
 		}
@@ -1296,7 +1201,7 @@ func (a *App) DeleteBucket(profileID, bucket string) error {
 	}
 	a.mu.Lock()
 	for _, t := range a.transfers {
-		if t.ProfileID == profileID && t.Bucket == bucket && (t.Status == "running" || t.Status == "queued") {
+		if t.ProfileID == profileID && t.Bucket == bucket && transferInProgress(t.Status) {
 			a.mu.Unlock()
 			return errors.New("Wait for this bucket’s transfers to finish or cancel them first")
 		}
