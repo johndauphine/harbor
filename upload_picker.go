@@ -343,9 +343,18 @@ func (c *uploadChooser) queue(ctx context.Context, a *App, scope uploadScope, ke
 // No file bytes cross the UI bridge. Empty leaf directories supply the markers
 // which cannot be derived from regular file paths.
 func collectLocalUploads(ctx context.Context, paths []string, folder bool) ([]uploadEntry, error) {
+	return collectUploads(ctx, paths, &folder)
+}
+
+// Only Explorer drops can mix files and folders. In that case determine each
+// top-level kind from the same checked handle used for the scan.
+func collectUploads(ctx context.Context, paths []string, folder *bool) ([]uploadEntry, error) {
+	if len(paths) > 1000 {
+		return nil, errors.New("Select up to 1,000 entries per upload")
+	}
 	files := []uploadEntry{}
-	var visit func(*os.Root, string, string, bool) error
-	visit = func(root *os.Root, path, rel string, wantFolder bool) error {
+	var visit func(*os.Root, string, string, *bool) error
+	visit = func(root *os.Root, path, rel string, wantFolder *bool) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -360,10 +369,10 @@ func collectLocalUploads(ctx context.Context, paths []string, folder bool) ([]up
 		if err != nil {
 			return err
 		}
-		if localLink(info) || info.IsDir() != wantFolder || (!wantFolder && !info.Mode().IsRegular()) {
+		if localLink(info) || (wantFolder != nil && info.IsDir() != *wantFolder) || (!info.IsDir() && !info.Mode().IsRegular()) {
 			return fmt.Errorf("Select regular files and folders without links: %s", rel)
 		}
-		if wantFolder {
+		if info.IsDir() {
 			child, err := root.OpenRoot(name)
 			if err != nil {
 				return err
@@ -384,7 +393,8 @@ func collectLocalUploads(ctx context.Context, paths []string, folder bool) ([]up
 				if !safeLocalName(item.Name()) {
 					return errors.New("Unsupported local filename")
 				}
-				if err := visit(child, filepath.Join(path, item.Name()), rel+"/"+item.Name(), item.IsDir()); err != nil {
+				directory := item.IsDir()
+				if err := visit(child, filepath.Join(path, item.Name()), rel+"/"+item.Name(), &directory); err != nil {
 					return err
 				}
 			}

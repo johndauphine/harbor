@@ -11,6 +11,33 @@ The results and limitations below describe the initial checks on
 The [October 17 investigation](windows-folder-upload-fix.md) records follow-up
 tests of native pickers, large files, AWS transfers, x64 startup, and signing timing.
 
+## Explorer drops in development builds
+
+Harbor accepts native file objects through the [WebView2 additional objects API](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/javascript/webview#postmessagewithadditionalobjects).
+Wails v2.15.0 converts these objects into the same event format as page messages.
+The desktop adapter therefore handles the objects on the window thread before
+that conversion. It checks the document source and queries each object for
+`ICoreWebView2File`. A page string or a synthetic file cannot supply a path.
+
+This adapter depends on two private Wails fields, accessed by name and type.
+It disables itself on dependency replacements, missing version metadata or
+versions other than Wails v2.15.0 and go-webview2 v1.0.22. Check the adapter,
+the WebView2 object callback and the Windows smoke test on every upgrade.
+Use the native pickers if drops are unavailable. Harbor never retries an
+unverified desktop drop by reading file bytes into the page.
+
+A Windows 11 ARM64 test used a temporary build hosting a Windows Shell
+Explorer folder view beside the normal Harbor workspace. This enabled a real
+Shell drag within a single automation window. Dropping a 96 MiB file on the
+file list and adding a folder containing a 731 MiB file to the open draft
+preserved both entries. Cancelling left zero matching MinIO keys. A mixed
+drop of two files and a folder produced four completed uploads and three
+directory markers, including the empty folder. SHA-256 readback matched all
+four sources, including the Unicode filename. A separate smoke test checked
+rejection of synthetic files on ARM64 and emulated x64. Standalone Explorer
+to packaged application drags and physical x64 hardware require separate
+validation. The test-only Shell view is absent from Harbor builds.
+
 ## Design and setup
 
 - Pinned Wails v2.15.0. The [official installation documentation](https://v2.wails.io/docs/gettingstarted/installation/)

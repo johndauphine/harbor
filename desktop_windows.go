@@ -110,6 +110,7 @@ func desktopOptionsWithPickers(app *App, choose windowsPickers) *options.App {
 		OnDomReady: func(ctx context.Context) {
 			showOnce.Do(func() {
 				window = ctx
+				installWindowDrops(ctx, &picker.drops)
 				close(ready)
 				placed := restoreDesktopWindow(ctx, saved)
 				wailsruntime.WindowShow(ctx)
@@ -120,6 +121,7 @@ func desktopOptionsWithPickers(app *App, choose windowsPickers) *options.App {
 		},
 		OnBeforeClose: func(context.Context) bool {
 			app.beginShutdown()
+			picker.drops.stop()
 			if err := app.saveWindowPreference(readWindowPreference()); err != nil {
 				log.Printf("Unable to save Harbor window placement: %v", err)
 			}

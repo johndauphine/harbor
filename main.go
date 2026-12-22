@@ -222,7 +222,7 @@ func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.H
 			case "/api/desktop-ca-pick":
 				picker.serveCertificate(w, r)
 				return
-			case "/api/desktop-upload-pick":
+			case "/api/desktop-upload-pick", "/api/desktop-upload-drop":
 				picker.serveUpload(w, r, a, &chooser)
 				return
 			case "/api/desktop-save-pick", "/api/desktop-save-item", "/api/desktop-save-release":
