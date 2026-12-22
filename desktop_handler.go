@@ -120,7 +120,14 @@ func (p *desktopDialogs) serveUpload(w http.ResponseWriter, r *http.Request, app
 		http.Error(w, "A file selection is already in progress", http.StatusConflict)
 		return
 	}
-	defer p.mu.Unlock()
+	if drop {
+		// Drops never open an OS dialog. Their own single-use claim handles
+		// overlap. A cancelled draft must not hold the picker lock while
+		// waiting for a Windows message or walking a directory tree.
+		p.mu.Unlock()
+	} else {
+		defer p.mu.Unlock()
+	}
 	valid := func() bool {
 		identity, err := app.connectionIdentity(in.ProfileID)
 		return r.Context().Err() == nil && err == nil && identity == in.ConnectionIdentity
@@ -138,11 +145,14 @@ func (p *desktopDialogs) serveUpload(w http.ResponseWriter, r *http.Request, app
 			_ = json.NewEncoder(w).Encode(map[string]string{"DropID": p.drops.begin(in.uploadScope)})
 			return
 		}
-		paths = p.drops.take(r.Context(), in.uploadScope, in.DropID)
-		if len(paths) == 0 {
+		scan, selected := p.drops.take(r.Context(), in.uploadScope, in.DropID)
+		if len(selected) == 0 {
 			http.Error(w, "Windows could not verify this drop. Please use Add files or Add folder.", http.StatusBadRequest)
 			return
 		}
+		defer p.drops.release(in.DropID)
+		r = r.WithContext(scan)
+		paths = selected
 		kind = nil
 	} else {
 		paths, err = p.open(in.Folder)

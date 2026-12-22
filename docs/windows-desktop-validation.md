@@ -33,8 +33,11 @@ file list and adding a folder containing a 731 MiB file to the open draft
 preserved both entries. Cancelling left zero matching MinIO keys. A mixed
 drop of two files and a folder produced four completed uploads and three
 directory markers, including the empty folder. SHA-256 readback matched all
-four sources, including the Unicode filename. A separate smoke test checked
-rejection of synthetic files on ARM64 and emulated x64. Standalone Explorer
+four sources, including the Unicode filename. An emulated x64 build also
+uploaded the mixed selection under a new prefix with matching hashes and
+markers. Repeating the drop showed five duplicate warnings and preserved the
+original entries. New Folder rejected a file dropped on its input. Both
+architectures rejected page-created files in the smoke test. Standalone Explorer
 to packaged application drags and physical x64 hardware require separate
 validation. The test-only Shell view is absent from Harbor builds.
 

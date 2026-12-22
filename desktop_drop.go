@@ -16,11 +16,12 @@ type desktopDrops struct {
 }
 
 type pendingDrop struct {
-	id                string
-	scope             uploadScope
-	expires           time.Time
-	received, claimed bool
-	paths             chan []string
+	id       string
+	scope    uploadScope
+	expires  time.Time
+	received bool
+	cancel   context.CancelFunc
+	paths    chan []string
 }
 
 func (d *desktopDrops) enable() {
@@ -38,10 +39,18 @@ func (d *desktopDrops) stop() {
 
 func (d *desktopDrops) clear() {
 	if d.pending != nil {
-		if !d.pending.received {
-			close(d.pending.paths)
+		if d.pending.cancel != nil {
+			d.pending.cancel()
 		}
 		d.pending = nil
+	}
+}
+
+func (d *desktopDrops) release(token string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.pending != nil && d.pending.id == token {
+		d.clear()
 	}
 }
 
@@ -59,7 +68,9 @@ func (d *desktopDrops) begin(scope uploadScope) string {
 	time.AfterFunc(lifetime, func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		if d.pending != nil && d.pending.id == token {
+		// A claimed drop is now owned by the request. A slow directory
+		// scan can outlive the short window for delivering file objects.
+		if d.pending != nil && d.pending.id == token && d.pending.cancel == nil {
 			d.clear()
 		}
 	})
@@ -79,19 +90,19 @@ func (d *desktopDrops) receive(token string, paths []string) {
 	p.paths <- paths
 }
 
-func (d *desktopDrops) take(ctx context.Context, scope uploadScope, token string) []string {
+func (d *desktopDrops) take(ctx context.Context, scope uploadScope, token string) (context.Context, []string) {
 	d.mu.Lock()
 	p := d.pending
-	if p == nil || p.id != token || p.claimed || p.scope != scope {
+	if p == nil || p.id != token || p.cancel != nil || p.scope != scope {
 		d.mu.Unlock()
-		return nil
+		return nil, nil
 	}
 	if !time.Now().Before(p.expires) {
 		d.clear()
 		d.mu.Unlock()
-		return nil
+		return nil, nil
 	}
-	p.claimed = true
+	ctx, p.cancel = context.WithCancel(ctx)
 	d.mu.Unlock()
 	// The asset request and WebView2 callback may arrive in either order.
 	var paths []string
@@ -103,11 +114,11 @@ func (d *desktopDrops) take(ctx context.Context, scope uploadScope, token string
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.pending != p {
-		return nil
+		return nil, nil
 	}
-	d.clear()
-	if !time.Now().Before(p.expires) || ctx.Err() != nil {
-		return nil
+	if len(paths) == 0 || !time.Now().Before(p.expires) || ctx.Err() != nil {
+		d.clear()
+		return nil, nil
 	}
-	return paths
+	return ctx, paths
 }

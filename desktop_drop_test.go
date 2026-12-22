@@ -11,40 +11,61 @@ import (
 func TestDesktopDropLifetime(t *testing.T) {
 	d := new(desktopDrops)
 	d.enable()
+	take := func(ctx context.Context, scope uploadScope, token string) []string {
+		_, paths := d.take(ctx, scope, token)
+		return paths
+	}
 	scope := uploadScope{ProfileID: "profile", Bucket: "test", ConnectionIdentity: "identity"}
 	first := d.begin(scope)
 	next := d.begin(scope)
 	d.receive(first, []string{"late"})
-	if d.take(t.Context(), scope, first) != nil {
+	if take(t.Context(), scope, first) != nil {
 		t.Fatal("superseded selection returned")
 	}
 	d.receive(next, []string{"new"})
-	if got := d.take(t.Context(), scope, next); len(got) != 1 || got[0] != "new" {
+	if got := take(t.Context(), scope, next); len(got) != 1 || got[0] != "new" {
 		t.Fatalf("new selection %v", got)
+	}
+	for _, replace := range []bool{true, false} {
+		id := d.begin(scope)
+		d.receive(id, []string{"scan"})
+		scan, selected := d.take(t.Context(), scope, id)
+		d.release(next)
+		if scan == nil || scan.Err() != nil || len(selected) != 1 {
+			t.Fatal("stale release cancelled a later scan")
+		}
+		if replace {
+			d.begin(scope)
+		} else {
+			d.release(id)
+		}
+		if scan.Err() != context.Canceled {
+			t.Fatal("superseded or cancelled scan still running")
+		}
 	}
 	token := d.begin(scope)
 	d.mu.Lock()
 	d.pending.expires = time.Now().Add(-time.Second)
 	d.mu.Unlock()
 	d.receive(token, []string{"expired"})
-	if d.take(t.Context(), scope, token) != nil {
+	if take(t.Context(), scope, token) != nil {
 		t.Fatal("expired request returned files")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	token = d.begin(scope)
 	d.receive(token, []string{"cancelled"})
-	if d.take(ctx, scope, token) != nil || d.take(t.Context(), scope, token) != nil {
+	if take(ctx, scope, token) != nil || take(t.Context(), scope, token) != nil {
 		t.Fatal("cancelled selection could be claimed")
 	}
 	for _, shutdown := range []bool{false, true} {
 		token = d.begin(scope)
 		result := make(chan []string, 1)
-		go func() { result <- d.take(t.Context(), scope, token) }()
+		go func() { result <- take(t.Context(), scope, token) }()
 		deadline := time.Now().Add(2 * time.Second)
 		for {
 			d.mu.Lock()
-			claimed := d.pending != nil && d.pending.claimed
+			claimed := d.pending != nil && d.pending.cancel != nil
 			d.mu.Unlock()
 			if claimed {
 				break
@@ -54,7 +75,7 @@ func TestDesktopDropLifetime(t *testing.T) {
 			}
 			time.Sleep(time.Millisecond)
 		}
-		if d.take(t.Context(), scope, token) != nil {
+		if take(t.Context(), scope, token) != nil {
 			t.Fatal("concurrent claim succeeded")
 		}
 		if shutdown {

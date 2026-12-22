@@ -124,6 +124,7 @@ function fixtureAPI() {
    const folder = request.Path || '/fixture/upload';
    value = {LocationID:'location'+folder, Path:folder, Home:'/fixture', Parent:'/fixture', Folders:['reports'], Files:[{Name:'upload.txt',Size:4},{Name:'second.txt',Size:6}]};
   } else if (route === 'upload-release') {
+   if(request.DropID)(fixture.releasedDrops??=[]).push(request.DropID);
    (fixture.released ??= []).push(...request.Tickets);value=null;
   } else if (route === 'upload-selection') {
    value=fixture.onPicker?await fixture.onPicker(request):request.Folder?
@@ -424,6 +425,26 @@ test('Explorer drops ignore synthetic events, unrelated dialogs and stale listin
  assert.equal(browser.document.getElementById('file-list').ondrop,undefined);
  assert.equal(typeof browser.document.getElementById('upload-dropzone').ondrop,'function');
 });
+test('a file-pane drop locks its own draft before a synchronous cancel and reopen',async()=>{
+ const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
+ const sent=[];
+ context.window.chrome={webview:{postMessageWithAdditionalObjects:(...args)=>sent.push(args)}};
+ fixture.onDrop=r=>r.DropID?{entries:[{name:'old',path:'old',ticket:'wrong'}]}:{DropID:'old-id'};
+ const pending=get('file-list').ondrop(explorerDrop([{name:'old'}]));
+ assert.equal(get('upload-add-files').disabled,true);
+ get('upload-cancel').click();
+ vm.runInContext("bucket='other';prefix='new/'",context);
+ get('upload').click();
+ await pending;
+ assert.equal(get('upload-dialog').open,true);
+ assert.equal(get('upload-destination').textContent,'s3://other/new/');
+ assert.equal(get('upload-rows').children.length,0);
+ assert.equal(get('upload-add-files').disabled,false);
+ assert.deepEqual(sent,[]);
+ assert.deepEqual(fixture.releasedDrops,['old-id']);
+ assert.equal(fixture.drops.length,1);
+ assert.equal(fixture.drops[0].Bucket,'fixture-bucket');
+});
 test('stale and overlapping native drops never modify another draft or destination',async()=>{
  for(const cancel of [true,false]){
   const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
@@ -434,7 +455,7 @@ test('stale and overlapping native drops never modify another draft or destinati
   await settle();
   await get('upload-form').ondrop(explorerDrop([{name:'other'}]));
   assert.equal(fixture.drops.length,2);
-  if(cancel){get('upload-cancel').click();get('upload').click()}
+  if(cancel){get('upload-cancel').click();get('upload').click();assert.deepEqual(fixture.releasedDrops,['old'])}
   else vm.runInContext('connectionRequest++',context);
   finish({entries:[{name:'file',path:'file',ticket:'old-ticket',size:4}]});
   await pending;await settle();

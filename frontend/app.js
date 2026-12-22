@@ -237,7 +237,7 @@ function addUploadFiles(files){
  }
  $('upload-error').textContent=errors.join('\n');renderUpload();
 }
-async function openUpload(picker){
+async function openUpload(picker,dropped=null){
  if(uploading||$('upload-dialog').open)return;
  cancelFolderScan();
  if(!bucket)throw Error('Choose a bucket first');uploadGeneration++;uploadItems=[];uploadStop=false;uploadCollecting=false;
@@ -247,7 +247,8 @@ async function openUpload(picker){
  $('upload-destination').textContent='s3://'+bucket+'/'+prefix;
  $('upload-connection').textContent=connectionProfiles.find(p=>p.ID===profile)?.Name||profile;
  $('upload-error').textContent='';renderUpload();$('upload-dialog').showModal();
- if(picker)await pickUploadFiles(picker==='folder');
+ // Start collection in this turn, before a cancel/reopen can replace the draft.
+ if(picker||dropped)await pickUploadFiles(picker==='folder',dropped);
 }
 $('upload').onclick=action(()=>openUpload());
 
@@ -256,10 +257,10 @@ function emptyUploadFolder(path){
 }
 // The list returns display metadata only. Each selection is reviewed against
 // the captured destination and returns single-use file references for Go.
-let localPicker=null,lastLocalPath='';
-function releaseLocal(items){
+let localPicker=null,lastLocalPath='',activeDropID='';
+function releaseLocal(items,DropID){
  const tickets=items.map(i=>i.ticket).filter(Boolean);
- if(tickets.length)api('upload-release',{Tickets:tickets}).catch(()=>{}); // Expiry also clears abandoned drafts.
+ if(tickets.length||DropID)api('upload-release',{Tickets:tickets,DropID}).catch(()=>{}); // Expiry also clears abandoned drafts.
 }
 function closeLocal(){
  const opener=localPicker?.folder?'upload-add-folder':'upload-add-files';
@@ -455,7 +456,7 @@ $('upload-add-folder').onclick=()=>pickUploadFiles(true);
 $('upload-clear').onclick=()=>{if(!uploading&&!uploadCollecting){releaseLocal(uploadItems);uploadItems=[];$('upload-error').textContent='';renderUpload()}};
 function closeUpload(){
  if(localPicker)closeLocal();
- uploadGeneration++;uploadCollecting=false;releaseLocal(uploadItems);
+ uploadGeneration++;uploadCollecting=false;releaseLocal(uploadItems,activeDropID);activeDropID='';
  $('upload-dialog').close();uploadItems=[];uploadTarget=null;
 }
 $('upload-cancel').onclick=()=>{if(uploading){uploadStop=true;renderUpload()}else closeUpload()};
@@ -497,13 +498,15 @@ async function selectDroppedFiles(target,files,current){
  if(files.length>1000)throw Error('Select up to 1,000 entries per upload.');
  $('upload-error').textContent='Reading dropped files…';
  const {DropID}=await api('desktop-upload-drop',target);
- if(!current())return {};
+ if(!current()){releaseLocal([],DropID);return {}}
  if(!DropID)throw Error(fallback);
  // Hand only the OS-backed objects to WebView2. Never serialize a path,
  // enumerate a directory or read the contents in the desktop renderer.
  try{view.postMessageWithAdditionalObjects('harbor:drop:'+DropID,files)}
- catch{throw Error(fallback)}
- return api('desktop-upload-drop',{...target,DropID});
+ catch{releaseLocal([],DropID);throw Error(fallback)}
+ activeDropID=DropID;
+ try{return await api('desktop-upload-drop',{...target,DropID})}
+ finally{if(activeDropID===DropID)activeDropID=''}
 }
 if(desktopShell){
  const pane=$('file-list'),form=$('upload-form');
@@ -527,8 +530,8 @@ if(desktopShell){
    if(!e.isTrusted||!e.dataTransfer?.types.includes('Files')||!allowed(area))return;
    // The drag data store is protected as soon as the event returns.
    const files=Array.from(e.dataTransfer.files);
-   if(area===pane)await openUpload();
-   await pickUploadFiles(false,files);
+   if(area===pane)return openUpload(null,files);
+   return pickUploadFiles(false,files);
   };
  }
 }else{
