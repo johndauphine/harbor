@@ -57,10 +57,24 @@ func TestReviewedTargetTemporarilyLocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Windows Server runners can allow a second open by this process.
+	// Compare the review result to the actual filesystem behavior.
+	probe, openErr := root.Open("locked.txt")
+	if probe != nil {
+		probe.Close()
+	}
 	err = snapshot.check(root, "locked.txt")
 	windows.CloseHandle(handle)
-	if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, errSaveChanged) {
-		t.Fatalf("wanted a retryable sharing violation, got %v", err)
+	if openErr == nil && err != nil {
+		t.Fatalf("readable, unchanged target failed review: %v", err)
+	}
+	if openErr != nil && (!errors.Is(openErr, windows.ERROR_SHARING_VIOLATION) || !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, errSaveChanged)) {
+		t.Fatalf("transient lock must block publication without discarding progress: open %v, review %v", openErr, err)
+	}
+	// Exercise the sharing-violation path on both kinds of filesystem.
+	failure := &os.PathError{Op: "open", Path: target, Err: windows.ERROR_SHARING_VIOLATION}
+	if err := snapshot.compare(saveSnapshot{}, failure); !errors.Is(err, failure) || errors.Is(err, errSaveChanged) {
+		t.Fatalf("inspection error misclassified as a destination change: %v", err)
 	}
 	if err := snapshot.check(root, "locked.txt"); err != nil {
 		t.Fatalf("unchanged target not available after unlock: %v", err)

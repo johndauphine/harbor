@@ -82,7 +82,10 @@ func (s saveSnapshot) check(root *os.Root, name string) error {
 	if err := s.checkRoot(root); err != nil {
 		return err
 	}
-	got, err := inspectSaveTarget(root, s.Root, name)
+	return s.compare(inspectSaveTarget(root, s.Root, name))
+}
+
+func (s saveSnapshot) compare(got saveSnapshot, err error) error {
 	if errors.Is(err, errSaveOccupied) || errors.Is(err, errDirectoryConflict) {
 		return errSaveChanged
 	}
