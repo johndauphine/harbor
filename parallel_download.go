@@ -185,7 +185,9 @@ func (a *App) parallelDownload(ctx context.Context, c *s3.Client, t Transfer, in
 		current := a.transfers[t.ID]
 		cancelled := current != nil && current.attempt == t.attempt && current.userCancelled
 		a.mu.Unlock()
-		if cancelled {
+		// A changed destination requires a new review. Retire only this
+		// attempt's partial, after removePartial verifies the selected root.
+		if cancelled || errors.Is(resultErr, errSaveChanged) {
 			resultErr = errors.Join(resultErr, a.discardDownloadCheckpoint(t))
 		}
 	}()
@@ -238,6 +240,11 @@ func (a *App) parallelDownload(ctx context.Context, c *s3.Client, t Transfer, in
 			t.Total = cp.Size
 			a.checkpointProgress(t, cp.Size, cp.Size)
 			return true, a.finishCheckpointedTransfer(t, cp.Size)
+		}
+	}
+	if t.destination != nil && t.destination.Review != nil {
+		if err := t.destination.Review.check(root, published); err != nil {
+			return true, err
 		}
 	}
 	var size int64

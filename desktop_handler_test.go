@@ -26,7 +26,7 @@ func TestDesktopPickerGuards(t *testing.T) {
 		}
 	}
 	const host = "wails.localhost"
-	handler = desktopHandler(app, &desktopUploadPicker{open: func(bool) ([]string, error) {
+	handler = desktopHandler(app, &desktopDialogs{open: func(bool) ([]string, error) {
 		opens++
 		if opens == 1 {
 			call("POST", host, "", body, 409)

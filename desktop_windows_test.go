@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +29,68 @@ import (
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/sys/windows"
 )
+
+func TestReviewedTargetTemporarilyLocked(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "locked.txt")
+	if err := os.WriteFile(target, []byte("retained"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := checkedDownloadDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	id, err := saveRootID(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := inspectSaveTarget(root, id, "locked.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(path, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Windows Server runners can allow a second open by this process.
+	// Compare the review result to the actual filesystem behavior.
+	probe, openErr := root.Open("locked.txt")
+	if probe != nil {
+		probe.Close()
+	}
+	err = snapshot.check(root, "locked.txt")
+	windows.CloseHandle(handle)
+	if openErr == nil && err != nil {
+		t.Fatalf("readable, unchanged target failed review: %v", err)
+	}
+	if openErr != nil && (!errors.Is(openErr, windows.ERROR_SHARING_VIOLATION) || !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, errSaveChanged)) {
+		t.Fatalf("transient lock must block publication without discarding progress: open %v, review %v", openErr, err)
+	}
+	// Exercise the sharing-violation path on both kinds of filesystem.
+	failure := &os.PathError{Op: "open", Path: target, Err: windows.ERROR_SHARING_VIOLATION}
+	if err := snapshot.compare(saveSnapshot{}, failure); !errors.Is(err, failure) || errors.Is(err, errSaveChanged) {
+		t.Fatalf("inspection error misclassified as a destination change: %v", err)
+	}
+	if err := snapshot.check(root, "locked.txt"); err != nil {
+		t.Fatalf("unchanged target not available after unlock: %v", err)
+	}
+}
+
+func TestPickerReusesSTA(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	for range 2 {
+		if err := initializePickerSTA(); err != nil {
+			t.Fatal(err)
+		}
+		defer windows.CoUninitialize()
+	}
+}
 
 // This opt-in test opens a real WebView2 window and exercises the embedded
 // frontend and private API together, without accessing real profiles or S3.
@@ -181,7 +244,8 @@ func TestDesktopWindowSmoke(t *testing.T) {
 	// Exercise the fallback for files and the native result path for folders.
 	// Neither route should display an unattended OS dialog in this smoke test.
 	folderAttempt := 0
-	opts := desktopOptionsWithPicker(app, func(_ context.Context, directory bool) ([]string, error) {
+	var singleSaveAttempts int
+	opts := desktopOptionsWithPickers(app, windowsPickers{upload: func(_ context.Context, directory bool) ([]string, error) {
 		if !directory {
 			return nil, fmt.Errorf("simulate unavailable Windows picker")
 		}
@@ -193,7 +257,16 @@ func TestDesktopWindowSmoke(t *testing.T) {
 			return nil, nil // Cancel
 		}
 		return []string{folder}, nil
-	})
+	}, save: func(_ context.Context, suggested string) (string, error) {
+		if suggested != "" {
+			singleSaveAttempts++
+			if singleSaveAttempts == 2 {
+				return "", nil
+			}
+			return filepath.Join(dir, "renamed.txt"), nil
+		}
+		return dir, nil
+	}})
 	webviewProfile := filepath.Join(dir, "harbor-webview")
 	opts.Windows.WebviewUserDataPath = webviewProfile
 	// WebView2 can still be flushing the test profile after Wails returns.
@@ -379,6 +452,19 @@ func TestDesktopWindowSmoke(t *testing.T) {
   get('folder-cancel').click();
   if(get('dock-tabs').querySelectorAll('[role=tab]').length!==8)throw Error('Missing transfer tabs');
   get('objects').rows[1].click();
+  get('download').focus();get('download').click();
+  await until(()=>get('save-dialog').open&&!saveFolderPending,'Single download did not open review');
+  if(get('save-name').value!=='renamed.txt'||!get('save-name').readOnly||document.activeElement!==get('save-summary'))throw Error('No focused review of the native filename');
+  get('save-go').click();
+  await until(()=>!saveFolderPending,'Picker cancellation did not return');
+  if(get('save-name').value!=='renamed.txt'||document.activeElement!==get('save-go'))throw Error('Reopening Save As and cancelling lost focus or the destination');
+  get('save-dialog').dispatchEvent(new Event('cancel',{cancelable:true}));
+  if(document.activeElement!==get('download')||get('save-dialog').open)throw Error('Escape did not restore Download focus');
+  const removing=deleteConnection({Name:'Test',ID:fixture.ProfileID});
+  if(document.activeElement!==get('question-no')||get('question-yes').textContent!=='Delete connection'||get('question-no').textContent!=='Cancel')throw Error('Unsafe connection deletion prompt');
+  get('question-dialog').dispatchEvent(new Event('cancel',{cancelable:true}));
+  await removing;
+  if(get('question-dialog').open||(await api('transfers')).filter(t=>t.Direction==='download').length!==2)throw Error('Escape changed pending work');
   get('preview-tab').click();
   await until(()=>get('preview-view').querySelector('pre')?.textContent==='desktop-fixture-payload','Preview did not show file contents');
   get('open-object').click();
@@ -405,8 +491,8 @@ func TestDesktopWindowSmoke(t *testing.T) {
   await until(async()=>{await transfers();return !get('cancel-all-tasks').disabled},'Cancel All stayed disabled');
   get('cancel-all-tasks').click();
   await until(()=>get('question-dialog').open,'Cancel All did not open the shared review');
-  if(document.activeElement!==get('question-no'))throw Error('Cancel All did not focus the safe choice');
-  get('question-no').click();
+  if(document.activeElement!==get('question-no')||get('question-no').textContent!=='Keep transfers'||get('question-yes').textContent!=='Cancel transfers')throw Error('Cancel All did not focus the safe choice');
+  get('question-dialog').dispatchEvent(new Event('cancel',{cancelable:true}));
   await until(()=>!get('cancel-all-tasks').disabled,'Could not dismiss cancellation review');
   if((await findTask(cancelTask.ID)).Status!=='running')throw Error('Declining review interrupted the transfer');
   get('cancel-all-tasks').click();

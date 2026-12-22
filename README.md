@@ -79,7 +79,7 @@ their existing locations and behavior. Closing the window cancels active work
 and waits up to 30 seconds for shutdown and journal persistence; interrupted
 transfers can be reviewed and retried after restart. The same database lock
 prevents browser and desktop instances from opening one store simultaneously.
-Windows Desktop uses Windows dialogs to choose upload files and folders.
+Windows Desktop uses Windows dialogs to choose uploads and download destinations.
 The browser keeps Harbor’s local chooser. Both editions share the upload review,
 destination review, replacement decisions and new folders. Go stages the
 selected files on the computer running Harbor.
@@ -242,7 +242,7 @@ In the browser and web fallback, select multiple rows or choose **Select all**. 
 
 ## Save As
 
-Choose **Download** for files, folders or a mixed selection. Harbor lists each selected folder across all pages before opening Save. Press **Esc** to stop listing. Use **Buckets → Download all files to…** to include the entire bucket, even when viewing a subfolder. The dialog starts in Downloads, supports Home, Up and an explicit path, and allows a new filename for a single file. Folder downloads preserve paths relative to the current location. Unsafe or conflicting local names are rejected. Cancel before saving to leave the destination unchanged. Harbor prompts before replacing a file and keeps skipped items available for another destination.
+Choose **Download** for files, folders or a mixed selection. Harbor lists each selected folder across all pages before opening Save. Press **Esc** to stop listing. Use **Buckets → Download all files to…** to include the entire bucket, even when viewing a subfolder. Windows Desktop opens **Save As** for one file and **Select Folder** for a folder, batch or bucket. Review the result in Harbor. **Choose…** reopens the picker and **Save here** submits the reviewed destination. If the Windows picker is unavailable or the selection metadata exceeds 1 MiB, Harbor explains the switch to its web chooser. The browser and fallback dialog start in Downloads when available, support Home, Up and an explicit path, and allow renaming a single file. Folder downloads preserve paths relative to the current location. Unsafe or conflicting local names are rejected. Cancel before saving to leave the destination unchanged. Harbor prompts before replacing a file and keeps skipped items available for another destination.
 
 **Tasks** shows progress, cancellation, retry and saved locations. Harbor stages a partial file under the chosen directory and publishes it after success. New files require hard-link support on the destination filesystem. A confirmed replacement uses rename.
 

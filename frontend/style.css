@@ -729,6 +729,10 @@ dialog::backdrop {
 #save-dialog {
   width:620px;
 }
+#save-summary,#save-error {
+  overflow-wrap:anywhere;
+  white-space:pre-wrap;
+}
 #save-dialog .dialog-actions,#question-dialog .dialog-actions {flex-wrap:wrap;align-items:center;}
 #save-progress,#question-stop {margin-right:auto;}
 #save-progress:empty {display:none;}

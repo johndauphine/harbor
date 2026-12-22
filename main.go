@@ -116,7 +116,7 @@ func webHandler(a *App, host, token string) http.Handler {
 	return workspaceHandler(a, host, token, nil)
 }
 
-func workspaceHandler(a *App, host, token string, picker *desktopUploadPicker) http.Handler {
+func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.Handler {
 	var chooser uploadChooser
 	files, _ := fs.Sub(assets, "frontend")
 	static := http.FileServer(http.FS(files))
@@ -217,9 +217,15 @@ func workspaceHandler(a *App, host, token string, picker *desktopUploadPicker) h
 		}
 
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-		if picker != nil && r.URL.Path == "/api/desktop-upload-pick" {
-			picker.serve(w, r, a, &chooser)
-			return
+		if picker != nil {
+			switch r.URL.Path {
+			case "/api/desktop-upload-pick":
+				picker.serveUpload(w, r, a, &chooser)
+				return
+			case "/api/desktop-save-pick", "/api/desktop-save-item", "/api/desktop-save-release":
+				picker.serveSave(w, r, a)
+				return
+			}
 		}
 		var in struct {
 			Profile            Profile

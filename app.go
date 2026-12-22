@@ -70,6 +70,8 @@ type downloadTarget struct {
 	Root               string
 	Overwrite          bool
 	ConnectionIdentity string
+	// Persist the destination reviewed in the Windows picker across Stop/Start.
+	Review *saveSnapshot `json:",omitempty"`
 }
 
 type Transfer struct {
@@ -947,6 +949,20 @@ func (a *App) execute(ctx context.Context, t Transfer) (resultErr error) {
 		return e
 	}
 	started := time.Now()
+	// A retry after the user changed the reviewed destination should fail
+	// before fetching the object again. Resumable attempts first check
+	// whether publication already succeeded before the last shutdown.
+	if t.checkpoint == nil && t.destination != nil && t.destination.Review != nil {
+		root, name, err := t.downloadRoot()
+		if err != nil {
+			return err
+		}
+		err = t.destination.Review.check(root, name)
+		root.Close()
+		if err != nil {
+			return err
+		}
+	}
 	rangeFallback := false
 	if a.journalEnabled && t.checkpoint != nil && t.checkpoint.Kind == "download" {
 		handled, err := a.parallelDownload(ctx, c, t, nil)

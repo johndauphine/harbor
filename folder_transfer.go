@@ -92,6 +92,8 @@ func treePath(rel string) (string, error) {
 	return filepath.FromSlash(name), nil
 }
 
+var errDirectoryConflict = errors.New("Cannot use this entry as a download directory")
+
 func treeDirectories(root *os.Root, dir string, create bool) error {
 	if dir == "." {
 		return nil
@@ -109,7 +111,7 @@ func treeDirectories(root *os.Root, dir string, create bool) error {
 			return err
 		}
 		if !info.IsDir() || localLink(info) {
-			return fmt.Errorf("Cannot use %q as a download directory", current)
+			return fmt.Errorf("%w: %q", errDirectoryConflict, current)
 		}
 	}
 	return nil
@@ -188,10 +190,28 @@ func (t Transfer) downloadRoot() (*os.Root, string, error) {
 		return nil, "", errors.New("Invalid download path")
 	}
 	root, err := checkedDownloadDirectory(dir)
+	if err == nil && t.destination.Review != nil {
+		if err = t.destination.Review.checkRoot(root); err != nil {
+			root.Close()
+			return nil, "", err
+		}
+	}
 	return root, name, err
 }
 
 func (t Transfer) publishDownload(root *os.Root, temp, name string) error {
+	if t.destination != nil && t.destination.Review != nil {
+		// Reopen the user-visible location as well as checking the held root.
+		// Moving the directory must not publish into an unexpected location.
+		current, err := checkedDownloadDirectory(t.destination.stagingDirectory())
+		if err != nil {
+			return err
+		}
+		defer current.Close()
+		if err := t.destination.Review.check(current, name); err != nil {
+			return err
+		}
+	}
 	if err := treeDirectories(root, filepath.Dir(name), false); err != nil {
 		return err
 	}

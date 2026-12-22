@@ -102,7 +102,16 @@ function fixtureAPI() {
    (fixture.info ??= []).push(request);
    value = fixture.onInfo ? await fixture.onInfo(request) : {Rows:[[request.Kind,'example value']]};
   }
-  else if (route === 'save-locations') {
+  else if (route === 'desktop-save-pick') {
+   (fixture.savePicks??=[]).push(request);
+   value=fixture.onSavePick?await fixture.onSavePick(request):{Unavailable:true};
+  } else if(route==='desktop-save-item'){
+   fixture.downloads.push(request);
+   value=fixture.onSaveItem?await fixture.onSaveItem(request):{ID:'native-result'};
+  } else if(route==='desktop-save-release'){
+   (fixture.closedSaves??=[]).push(request.ID);value=null;
+  } else if (route === 'save-locations') {
+   if(fixture.saveLocationError)throw Error(fixture.saveLocationError);
    const folder = request.Path || '/fixture/save';
    value = {Path: folder, Home: '/fixture/save', Parent: '/fixture/save', Folders: folder === '/fixture/save' ? ['subfolder'] : []};
   } else if (route === 'desktop-upload-pick') {
@@ -243,11 +252,11 @@ async function modelFixture(native=false) {
  return {document, fixture, context};
 }
 
-test('only the Windows shell uses native upload dialogs and shared fallback stays available',()=>{
+test('only the Windows desktop shell uses native dialogs and shared fallback stays available',()=>{
  assert.doesNotMatch(markup,/<input\b[^>]*type\s*=\s*["']?file\b/i);
  const js=fs.readdirSync(path.join(__dirname,'../frontend')).filter(n=>n.endsWith('.js')).map(n=>fs.readFileSync(path.join(__dirname,'../frontend',n),'utf8')).join('\n');
  assert.doesNotMatch(js,/\b(?:alert|prompt|confirm|showDirectoryPicker|showOpenFilePicker|showSaveFilePicker)\s*\(/);
- const shell=fs.readdirSync(path.join(__dirname,'..')).filter(n=>n.endsWith('.go')&&!n.endsWith('_test.go')&&n!=='desktop_windows.go').map(n=>fs.readFileSync(path.join(__dirname,'..',n),'utf8')).join('\n');
+ const shell=fs.readdirSync(path.join(__dirname,'..')).filter(n=>n.endsWith('.go')&&!n.endsWith('_test.go')&&!n.endsWith('_windows.go')).map(n=>fs.readFileSync(path.join(__dirname,'..',n),'utf8')).join('\n');
  assert.doesNotMatch(shell,/\b(?:OpenDirectoryDialog|OpenMultipleFilesDialog|OpenFileDialog|SaveFileDialog|MessageDialog|MessageBox)\s*\(/);
  for(const id of ['local','upload','save','folder','question'])assert.ok(markup.includes('<dialog id="'+id+'-dialog" aria-labelledby='));
 });
@@ -361,6 +370,83 @@ test('desktop large dropped files direct users to the chooser before reading byt
  assert.equal(get('upload-rows').children.length,0);assert.match(get('upload-error').textContent,/use Add files or Add folder/);assert.equal(fixture.uploads.length,0);
 });
 
+test('native Save As keeps the exact approved name after Skip and submits no path from the page',async()=>{
+ const {document,fixture}=await modelFixture(true),get=id=>document.getElementById(id);
+ fixture.onSavePick=()=>({ID:'opaque',Name:'renamed.txt',Path:'C:\\test'});
+ fixture.onSaveItem=r=>r.Confirmation?{ID:'job'}:{NeedsOverwrite:true,Path:'C:\\test\\renamed.txt',Confirmation:'reviewed'};
+ get('download').click();await settle();
+ assert.equal(get('save-name').value,'renamed.txt');assert.equal(get('save-name').readOnly,true);
+ assert.equal(get('save-path').readOnly,true);assert.equal(get('save-folders').hidden,true);
+ assert.deepEqual(fixture.savePicks[0].Items,[{Key:'report.txt',Relative:''}]);
+ assert.equal(fixture.downloads.length,0);
+ get('save-confirm').click();await settle();assert.equal(get('question-dialog').open,true);
+ get('question-no').click();await settle();assert.equal(get('save-name').value,'renamed.txt');
+ assert.equal(get('save-dialog').open,true);
+ fixture.onSavePick=()=>({Cancelled:true});
+ await get('save-go').onclick();assert.equal(get('save-name').value,'renamed.txt');
+ get('save-confirm').click();await settle();get('question-yes').click();await settle();
+ assert.deepEqual(fixture.downloads,[{ID:'opaque',Index:0},{ID:'opaque',Index:0},{ID:'opaque',Index:0,Confirmation:'reviewed'}]);
+ assert.deepEqual(fixture.closedSaves,['opaque']);
+ assert.equal(get('save-dialog').open,false);
+});
+test('failed repicks release the old destination and show the error without submitting a stale path',async()=>{
+ for(const fallback of [false,true]){
+  const {document,fixture}=await modelFixture(true),get=id=>document.getElementById(id);
+  const feedback=[];
+  get('save-error').focus=()=>feedback.push('focus');
+  get('save-error').scrollIntoView=()=>feedback.push('visible');
+  fixture.onSavePick=()=>({ID:'old',Name:'reviewed.txt',Path:'C:\\fixture'});
+  get('download').click();await settle();
+  fixture.saveLocationError='Folder is unavailable';
+  fixture.onSavePick=()=>{if(fallback)return {Unavailable:true};throw Error('Failed validation')};
+  get('save-go').click();await settle();
+  assert.deepEqual(feedback,['focus','visible']);assert.ok(get('save-error').textContent);
+  assert.equal(get('save-path').value,'');assert.ok(get('save-confirm').disabled);
+  assert.deepEqual(fixture.closedSaves,['old']);
+  get('save-form').dispatch('submit');await settle();
+  assert.equal(fixture.downloads.length,0);
+  if(fallback){
+   assert.equal(get('save-name').value,'reviewed.txt');
+   fixture.saveLocationError='';get('save-home').click();await settle();
+   assert.equal(get('save-path').value,'/fixture/save');assert.equal(get('save-confirm').disabled,false);
+  }
+ }
+});
+test('native submission errors stay visible even after reviewing a long object key',async()=>{
+ const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
+ const key='q'.repeat(180)+'.txt',feedback=[];
+ fixture.onSavePick=()=>({ID:'single',Name:'short.txt',Path:'C:\\fixture'});
+ fixture.onSaveItem=()=>{throw Error('The destination changed')};
+ get('save-error').focus=()=>feedback.push('focus');
+ get('save-error').scrollIntoView=()=>feedback.push('visible');
+ await vm.runInContext("saveDownload({Key:'"+key+"',ProfileID:profile,Bucket:bucket,ConnectionIdentity:listingContext.ConnectionIdentity})",context);
+ assert.ok(get('save-summary').textContent.includes(key));
+ get('save-confirm').click();await settle();
+ assert.ok(get('save-dialog').open);assert.deepEqual(feedback,['focus','visible']);
+ assert.match(get('save-error').textContent,/The destination changed/);
+});
+test('native cancellation and delayed picker responses never start a download or reopen a draft',async()=>{
+ const {document,fixture}=await modelFixture(true),get=id=>document.getElementById(id);
+ fixture.onSavePick=()=>({Cancelled:true});get('download').click();await settle();
+ assert.ok(!get('save-dialog').open);
+ let finish;
+ fixture.onSavePick=()=>new Promise(resolve=>finish=resolve);get('download').click();await settle();
+ get('save-cancel').click();fixture.onSavePick=()=>({ID:'new',Path:'C:\\new',Name:'new.txt'});
+ get('download').click();await settle();
+ finish({ID:'old',Path:'C:\\old',Name:'old.txt'});await settle();
+ assert.equal(get('save-name').value,'new.txt');assert.deepEqual(fixture.closedSaves,['old']);
+ assert.equal(fixture.downloads.length,0);
+});
+test('native Stop batch retains unqueued entries and original review indices',async()=>{
+ const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
+ fixture.onSavePick=()=>({ID:'tree',Path:'C:\\dest'});
+ fixture.onSaveItem=r=>r.Index===1?{NeedsOverwrite:true,Path:'B',Confirmation:'confirm'}:{ID:'ok'};
+ await vm.runInContext("saveDownload(['A','B','C'].map(Key=>({Key,ProfileID:profile,Bucket:bucket,ConnectionIdentity:listingContext.ConnectionIdentity})))",context);
+ get('save-confirm').click();await settle();get('question-stop').click();await settle();
+ assert.deepEqual(fixture.downloads.map(x=>x.Index),[0,1]);assert.match(get('save-summary').textContent,/2 files/);
+ fixture.onSaveItem=null;get('save-confirm').click();await settle();
+ assert.deepEqual(fixture.downloads.map(x=>x.Index),[0,1,1,2]);assert.equal(get('save-dialog').open,false);
+});
 test('Save folder buttons navigate without submitting; Save here queues the chosen folder (DOM activation model)', async () => {
  const {document, fixture} = await modelFixture(); await exerciseSave(document, fixture, assert.ok);
 });
