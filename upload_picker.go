@@ -273,16 +273,27 @@ func (c *uploadChooser) choose(ctx context.Context, scope uploadScope, location 
 		return nil, err
 	}
 	for _, entry := range files {
-		if len(scope.Prefix+entry.Path) > 1024 {
-			return nil, errors.New("The resulting object key is too long")
-		}
 		if !folder && !sameEntry(loc.entries[entry.Name], entry.snapshot) {
 			return nil, errors.New("File changed during selection")
+		}
+	}
+	return c.grant(ctx, scope, files)
+}
+
+// Both choosers issue the same session- and destination-bound references.
+// Validate the whole selection before issuing the first reference.
+func (c *uploadChooser) grant(ctx context.Context, scope uploadScope, files []uploadEntry) ([]uploadEntry, error) {
+	for _, entry := range files {
+		if len(scope.Prefix+entry.Path) > 1024 {
+			return nil, errors.New("The resulting object key is too long")
 		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.prune()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if len(c.grants)+len(files) > 8000 {
 		return nil, errors.New("Too many pending local selections. Close unused upload drafts")
 	}

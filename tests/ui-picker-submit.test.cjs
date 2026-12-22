@@ -105,6 +105,9 @@ function fixtureAPI() {
   else if (route === 'save-locations') {
    const folder = request.Path || '/fixture/save';
    value = {Path: folder, Home: '/fixture/save', Parent: '/fixture/save', Folders: folder === '/fixture/save' ? ['subfolder'] : []};
+  } else if (route === 'desktop-upload-pick') {
+   (fixture.nativePicks??=[]).push(request);
+   value=fixture.onNativePicker?await fixture.onNativePicker(request):{unavailable:true};
   } else if (route === 'upload-locations') {
    const folder = request.Path || '/fixture/upload';
    value = {LocationID:'location'+folder, Path:folder, Home:'/fixture', Parent:'/fixture', Folders:['reports'], Files:[{Name:'upload.txt',Size:4},{Name:'second.txt',Size:6}]};
@@ -240,12 +243,12 @@ async function modelFixture(native=false) {
  return {document, fixture, context};
 }
 
-test('application dialogs are shared HTML and expose no native picker or script prompt',()=>{
+test('only the Windows shell uses native upload dialogs and shared fallback stays available',()=>{
  assert.doesNotMatch(markup,/<input\b[^>]*type\s*=\s*["']?file\b/i);
  const js=fs.readdirSync(path.join(__dirname,'../frontend')).filter(n=>n.endsWith('.js')).map(n=>fs.readFileSync(path.join(__dirname,'../frontend',n),'utf8')).join('\n');
  assert.doesNotMatch(js,/\b(?:alert|prompt|confirm|showDirectoryPicker|showOpenFilePicker|showSaveFilePicker)\s*\(/);
- const shell=fs.readdirSync(path.join(__dirname,'..')).filter(n=>n.endsWith('.go')&&!n.endsWith('_test.go')).map(n=>fs.readFileSync(path.join(__dirname,'..',n),'utf8')).join('\n');
- assert.doesNotMatch(shell,/\b(?:OpenDirectoryDialog|OpenMultipleFilesDialog|OpenFileDialog|SaveFileDialog|MessageDialog|MessageBox)\s*\(|desktop-upload-pick/);
+ const shell=fs.readdirSync(path.join(__dirname,'..')).filter(n=>n.endsWith('.go')&&!n.endsWith('_test.go')&&n!=='desktop_windows.go').map(n=>fs.readFileSync(path.join(__dirname,'..',n),'utf8')).join('\n');
+ assert.doesNotMatch(shell,/\b(?:OpenDirectoryDialog|OpenMultipleFilesDialog|OpenFileDialog|SaveFileDialog|MessageDialog|MessageBox)\s*\(/);
  for(const id of ['local','upload','save','folder','question'])assert.ok(markup.includes('<dialog id="'+id+'-dialog" aria-labelledby='));
 });
 
@@ -300,7 +303,51 @@ test('chooser errors and late results cannot populate a cancelled or reopened dr
  assert.deepEqual(fixture.released,['late']);
  assert.equal(get('upload-dialog').open,true);assert.equal(get('upload-rows').children.length,0);assert.equal(get('upload-add-folder').disabled,false);
 });
-test('desktop large dropped files direct users to the shared chooser before reading bytes',async()=>{
+test('Windows selection adds multiple files and a folder to one unsubmitted review',async()=>{
+ const {document,fixture}=await modelFixture(true),get=id=>document.getElementById(id);
+ fixture.onNativePicker=async request=>({entries:request.Folder?
+  [{path:'Bundle/Empty',name:'Empty',size:0,folder:true},{path:'Bundle/test.bin',name:'test.bin',size:731*1024**2,ticket:'nested'}]:
+  [{path:'a',name:'a',size:1,ticket:'a'},{path:'b',name:'b',size:2,ticket:'b'}]});
+ get('upload').click();
+ await get('upload-add-files').onclick();
+ await get('upload-add-folder').onclick();
+ assert.deepEqual(fixture.nativePicks.map(p=>p.Folder),[false,true]);
+ for(const pick of fixture.nativePicks){
+  assert.deepEqual(Object.keys(pick).sort(),['Bucket','ConnectionIdentity','Folder','Prefix','ProfileID']);
+  assert.equal(pick.ConnectionIdentity,'fixture-listing-identity');
+ }
+ assert.equal(get('upload-rows').children.length,4);
+ assert.ok(!get('local-dialog').open);assert.equal(fixture.uploads.length,0);assert.equal(fixture.markers,undefined);
+ fixture.onNativePicker=async()=>({entries:[]});
+ await get('upload-add-folder').onclick();
+ assert.equal(get('upload-rows').children.length,4);assert.ok(!get('local-dialog').open);
+ await get('upload-form').onsubmit({preventDefault(){}});
+ assert.deepEqual(fixture.uploads.map(u=>u.Ticket),['a','b','nested']);
+ assert.deepEqual(fixture.markers.map(m=>m.Key),['Bundle/','Bundle/Empty/']);
+});
+test('native errors do not open another picker and a late selection is released exactly once',async()=>{
+ const {document,fixture}=await modelFixture(true),get=id=>document.getElementById(id);
+ get('upload').click();fixture.onNativePicker=async()=>{throw Error('changed during selection')};
+ await get('upload-add-files').onclick();
+ assert.match(get('upload-error').textContent,/changed during selection/);assert.ok(!get('local-dialog').open);
+ let release;fixture.onNativePicker=()=>new Promise(resolve=>release=resolve);
+ const pending=get('upload-add-files').onclick();await settle();
+ await get('upload-add-folder').onclick();assert.equal(fixture.nativePicks.length,2);
+ get('upload-cancel').click();get('upload').click();
+ release({entries:[{path:'late',name:'late',size:1,ticket:'late'}]});await pending;await settle();
+ assert.deepEqual(fixture.released,['late']);assert.equal(get('upload-rows').children.length,0);
+ assert.equal(get('upload-add-files').disabled,false); assert.equal(fixture.uploads.length,0);
+});
+test('the browser never asks for native paths and desktop fallback explains why it opened',async()=>{
+ for(const desktop of [true,false]){
+  const {document,fixture}=await modelFixture(desktop),get=id=>document.getElementById(id);
+  get('upload').click();await get('upload-add-files').onclick();
+  assert.equal(get('local-dialog').open,true);
+  assert.equal(!!fixture.nativePicks,desktop);
+  assert.equal(get('local-help').textContent.includes('Windows picker unavailable'),desktop);
+ }
+});
+test('desktop large dropped files direct users to the chooser before reading bytes',async()=>{
  const {document,fixture}=await modelFixture(true),get=id=>document.getElementById(id);
  get('upload').click();await dropFiles(document,[{name:'large.bin',size:731*1024**2}]);
  assert.equal(get('upload-rows').children.length,0);assert.match(get('upload-error').textContent,/use Add files or Add folder/);assert.equal(fixture.uploads.length,0);

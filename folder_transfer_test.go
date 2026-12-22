@@ -176,7 +176,7 @@ func TestSharedFolderTransfer(t *testing.T) {
 			handler := webHandler(a, host, "test-session")
 			if desktop {
 				host = "wails.localhost"
-				handler = desktopHandler(a)
+				handler = desktopHandler(a, nil)
 			}
 			dir := t.TempDir()
 			body := map[string]any{"ProfileID": p.ID, "Bucket": "bucket", "Prefix": "Bundle/", "Key": "Bundle/", "Path": dir}

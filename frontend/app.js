@@ -313,6 +313,23 @@ async function loadLocal(path=''){
  }catch(error){if(validLocal(p,request))$('local-error').textContent='Could not open folder. '+error.message}
  finally{if(validLocal(p,request)){p.loading=false;updateLocal(p)}}
 }
+function reviewLocalSelection(entries){
+ if(!entries.length||entries.some(f=>!f.folder&&!f.ticket)){
+  releaseLocal(entries);throw Error('Choose the files again to refresh their metadata.');
+ }
+ if(entries.length+uploadItems.length>1000){
+  releaseLocal(entries);throw Error('The review can hold up to 1,000 items. Choose fewer or remove items first.');
+ }
+ if(localPicker){
+  lastLocalPath=localPicker.dir.Path;
+  closeLocal();
+ }
+ uploadCollecting=false;
+ addUploadFiles(entries.map(f=>({file:{name:f.name,size:f.size},path:f.path,folder:f.folder,ticket:f.ticket})));
+ const kept=new Set(uploadItems.map(i=>i.ticket));
+ releaseLocal(entries.filter(f=>f.ticket&&!kept.has(f.ticket)));
+ revealUploadReview();
+}
 async function addLocal(current=false){
  const p=localPicker;
  if(!p||!p.dir||p.adding||$(current?'local-current':'local-add').disabled)return;
@@ -320,27 +337,40 @@ async function addLocal(current=false){
  try{
   const entries=await api('upload-selection',{...p.target,LocationID:p.dir.LocationID,Folder:p.folder,Current:current,Names:[...p.selected]});
   if(!validLocal(p)){releaseLocal(entries);return}
-  if(!entries.length||entries.some(f=>!f.folder&&!f.ticket)){
-   releaseLocal(entries);throw Error('Choose the files again to refresh their metadata.');
-  }
-  if(entries.length+uploadItems.length>1000){
-   releaseLocal(entries);throw Error('The review can hold up to 1,000 items. Choose fewer or remove items first.');
-  }
-  lastLocalPath=p.dir.Path;
-  closeLocal();
-  addUploadFiles(entries.map(f=>({file:{name:f.name,size:f.size},path:f.path,folder:f.folder,ticket:f.ticket})));
-  const kept=new Set(uploadItems.map(i=>i.ticket));
-  releaseLocal(entries.filter(f=>f.ticket&&!kept.has(f.ticket)));
-  revealUploadReview();
+  reviewLocalSelection(entries);
  }catch(error){if(validLocal(p))$('local-error').textContent='Could not add selection. '+error.message}
  finally{if(validLocal(p)){p.adding=false;updateLocal(p)}}
 }
 async function pickUploadFiles(folder){
  if(uploading||uploadCollecting||!uploadTarget||!$('upload-dialog').open)return;
  uploadCollecting=true;renderUpload();$('upload-error').textContent='';
+ if(desktopShell){
+  const generation=uploadGeneration,target=uploadTarget;
+  const current=()=>generation===uploadGeneration&&target===uploadTarget&&$('upload-dialog').open;
+  const finish=()=>{
+   uploadCollecting=false;renderUpload();
+   $(folder?'upload-add-folder':'upload-add-files').focus?.({preventScroll:true});
+  };
+  try{
+   const {entries=[],unavailable}=await api('desktop-upload-pick',{...target,Folder:folder});
+   if(!current()){releaseLocal(entries);return}
+   if(target.ProfileID!==profile||target.Bucket!==bucket||target.Prefix!==prefix||
+      (currentListing()&&listingContext.ConnectionIdentity!==target.ConnectionIdentity)){
+    releaseLocal(entries);throw Error('The destination changed. Close this draft and review the destination again.');
+   }
+   if(!unavailable){
+    if(entries.length)reviewLocalSelection(entries);else finish();
+    return;
+   }
+  }catch(error){
+   if(current()){finish();$('upload-error').textContent='Could not add selection. '+error.message}
+   return;
+  }
+ }
  localPicker={folder,generation:uploadGeneration,target:uploadTarget,request:0,selected:new Set(),adding:false};
  $('local-title').textContent=folder?'Choose folders':'Choose files';
  $('local-help').textContent=folder?'Select folders to include their contents, or use Open to browse inside.':'Select one or more files. Open a folder to see its contents.';
+ if(desktopShell)$('local-help').textContent='Windows picker unavailable. '+$('local-help').textContent;
  $('local-dialog').showModal();
  await loadLocal(lastLocalPath);
 }

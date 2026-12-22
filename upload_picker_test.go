@@ -39,9 +39,12 @@ func TestSharedUploadReview(t *testing.T) {
 			p := journalProfile(t, app, storage)
 			host := "localhost"
 			handler := webHandler(app, host, "test-session")
+			var selections []string
 			if desktop {
 				host = "wails.localhost"
-				handler = desktopHandler(app)
+				handler = desktopHandler(app, &desktopUploadPicker{open: func(bool) ([]string, error) {
+					return selections, nil
+				}})
 			}
 			dir, err := filepath.EvalSymlinks(t.TempDir())
 			if err != nil {
@@ -81,6 +84,10 @@ func TestSharedUploadReview(t *testing.T) {
 				if response.Code != status {
 					t.Fatalf("%s status=%d expected=%d body=%s", route, response.Code, status, response.Body)
 				}
+				encodedDir, _ := json.Marshal(dir)
+				if route == "desktop-upload-pick" && bytes.Contains(response.Body.Bytes(), encodedDir[1:len(encodedDir)-1]) {
+					t.Fatal("picker disclosed its local parent directory")
+				}
 				if out != nil {
 					if err := json.Unmarshal(response.Body.Bytes(), out); err != nil {
 						t.Fatal(err)
@@ -108,11 +115,37 @@ func TestSharedUploadReview(t *testing.T) {
 			call("upload-selection", map[string]any{"LocationID": loc.LocationID, "Names": []string{"a"}}, 400, nil)
 			call("upload-release", map[string]any{"Tickets": []string{entries[1].Ticket}}, 200, nil)
 			call("upload-local", map[string]any{"Ticket": entries[1].Ticket, "Key": "review/b"}, 400, nil)
+			var picked struct{ Entries []uploadEntry }
+			if desktop {
+				call("desktop-upload-pick", nil, 200, &picked)
+				if len(picked.Entries) != 0 {
+					t.Fatal("cancelled picker returned a selection")
+				}
+				selections = []string{filepath.Join(dir, "a"), filepath.Join(dir, "b")}
+				call("desktop-upload-pick", nil, 200, &picked)
+				if len(picked.Entries) != 2 || picked.Entries[0].Ticket == "" || picked.Entries[1].Ticket == "" {
+					t.Fatal("missing native multi-select references")
+				}
+				write("a", "changed after native selection too")
+				call("upload-local", map[string]any{"Ticket": picked.Entries[0].Ticket, "Key": "review/a"}, 400, nil)
+				call("upload-release", map[string]any{"Tickets": []string{picked.Entries[1].Ticket}}, 200, nil)
+				call("upload-local", map[string]any{"Ticket": picked.Entries[1].Ticket, "Key": "review/b"}, 400, nil)
+			} else {
+				call("desktop-upload-pick", nil, 404, nil)
+			}
 			call("upload-selection", map[string]any{"LocationID": loc.LocationID, "Names": []string{"Bundle", "Second"}, "Folder": true}, 200, &entries)
 			if len(entries) != 3 || !entries[0].Folder || entries[0].Path != "Bundle/empty" || entries[1].Path != "Bundle/inside/file.txt" || !entries[2].Folder {
 				t.Fatalf("incorrect folder tree: %+v", entries)
 			}
 			entry := entries[1]
+			if desktop {
+				selections = []string{filepath.Join(dir, "Bundle")}
+				call("desktop-upload-pick", map[string]any{"Folder": true}, 200, &picked)
+				if len(picked.Entries) != 2 || !picked.Entries[0].Folder || picked.Entries[1].Path != entry.Path {
+					t.Fatalf("incorrect native folder tree: %+v", picked.Entries)
+				}
+				entry = picked.Entries[1]
+			}
 			request := map[string]any{"Ticket": entry.Ticket, "Key": "review/" + entry.Path}
 			for _, bad := range []map[string]any{{"Bucket": "elsewhere"}, {"Prefix": "wrong/"}, {"Key": "review/elsewhere.txt"}, {"Path": filepath.Join(dir, "b")}, {"ConnectionIdentity": "changed"}, {"Ticket": "forged"}} {
 				for k, v := range request {

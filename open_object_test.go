@@ -80,7 +80,7 @@ func TestOpenRoutes(t *testing.T) {
 			h := webHandler(app, host, "session")
 			if shell == "desktop" {
 				host = "wails.localhost"
-				h = desktopHandler(app)
+				h = desktopHandler(app, nil)
 			}
 			post := func(route string, fields map[string]string, origin string, auth bool) *httptest.ResponseRecorder {
 				input := map[string]string{"ProfileID": p.ID, "Bucket": "bucket", "Key": "notes/report.txt", "ConnectionIdentity": connectionIdentity(p), "ETag": "\"listed\""}

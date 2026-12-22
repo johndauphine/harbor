@@ -1,15 +1,62 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
+func TestDesktopPickerGuards(t *testing.T) {
+	app := NewApp()
+	p := Profile{ID: "fixture", Endpoint: "https://storage.invalid"}
+	app.profiles = []Profile{p}
+	body := fmt.Sprintf(`{"ProfileID":"fixture","Bucket":"bucket","ConnectionIdentity":"%s"}`, connectionIdentity(p))
+	var opens int
+	var handler http.Handler
+	call := func(method, host, origin, data string, want int) {
+		t.Helper()
+		req := httptest.NewRequest(method, "http://"+host+"/api/desktop-upload-pick", strings.NewReader(data))
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("picker returned %d, want %d: %s", rec.Code, want, rec.Body)
+		}
+	}
+	const host = "wails.localhost"
+	handler = desktopHandler(app, &desktopUploadPicker{open: func(bool) ([]string, error) {
+		opens++
+		if opens == 1 {
+			call("POST", host, "", body, 409)
+			app.profileMu.Lock()
+			app.profiles[0].Region = "different"
+			app.profileMu.Unlock()
+		}
+		return nil, nil
+	}})
+	call("GET", host, "", body, 405)
+	call("POST", "other.invalid", "", body, 403)
+	call("POST", host, "https://other.invalid", body, 403)
+	call("POST", host, "", body[:len(body)-1]+`,"Path":"untrusted"}`, 400)
+	call("POST", host, "", body+"{}", 400)
+	call("POST", host, "", "{}", 400)
+	if opens != 0 {
+		t.Fatal("invalid request opened an OS dialog")
+	}
+	call("POST", host, "http://"+host, body, 409)
+	call("POST", host, "", body, 400)
+	app.beginShutdown()
+	call("POST", host, "", body, 503)
+	if opens != 1 {
+		t.Fatalf("unexpected dialog count: %d", opens)
+	}
+}
+
 func TestDesktopTransport(t *testing.T) {
 	app := NewApp()
-	handler := desktopHandler(app)
+	handler := desktopHandler(app, nil)
 	for _, test := range []struct {
 		name, method, url, origin string
 		status                    int
@@ -45,7 +92,7 @@ func TestDesktopTransport(t *testing.T) {
 
 func TestDesktopChooserTransport(t *testing.T) {
 	app := NewApp()
-	handler := desktopHandler(app)
+	handler := desktopHandler(app, nil)
 	for _, tc := range []struct {
 		method, host, origin, body string
 		want                       int
@@ -67,7 +114,7 @@ func TestDesktopChooserTransport(t *testing.T) {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest("POST", "http://wails.localhost/api/desktop-upload-pick", strings.NewReader("{}")))
 	if response.Code != http.StatusNotFound {
-		t.Fatal("retired native route still registered")
+		t.Fatal("native picker route enabled without an adapter")
 	}
 	app.beginShutdown()
 	response = httptest.NewRecorder()

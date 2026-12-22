@@ -21,7 +21,7 @@ Verify the ZIP against [SHA256SUMS](https://github.com/johndauphine/harbor/relea
 
 Harbor opens in its own window with standard Windows controls. On first launch it fits the window to the usable desktop. Closing Harbor normally saves the position, size, and maximized state in the selected settings database. On the next launch Harbor adjusts the saved bounds to keep the title bar within reach. A minimized window reopens at its normal size.
 
-**Development builds** include the [shared file dialogs, folder transfers, Open and Tasks controls](docs/basic-transfer-workspace.md) described below. The published v1.1.0 desktop ZIPs use native upload pickers and predate these controls. To switch editions with stopped transfers, use matching development builds. Finish or cancel recoverable work before switching to an older release.
+**Development builds** include the [upload review, folder transfers, Open and Tasks controls](docs/basic-transfer-workspace.md) described below. The published v1.1.0 desktop ZIPs predate the new workspace controls. To switch editions with stopped transfers, use matching development builds. Finish or cancel recoverable work before switching to an older release.
 
 ## Linux x64 support
 
@@ -79,7 +79,8 @@ their existing locations and behavior. Closing the window cancels active work
 and waits up to 30 seconds for shutdown and journal persistence; interrupted
 transfers can be reviewed and retried after restart. The same database lock
 prevents browser and desktop instances from opening one store simultaneously.
-Both editions use Harbor’s HTML dialogs for local file and folder selection,
+Windows Desktop uses Windows dialogs to choose upload files and folders.
+The browser keeps Harbor’s local chooser. Both editions share the upload review,
 destination review, replacement decisions and new folders. Go stages the
 selected files on the computer running Harbor.
 
@@ -235,7 +236,9 @@ On 2026-10-15, browser checks against disposable real MinIO storage passed singl
 
 An upload that completes in the current listing refreshes it and clears the old selection. A newer selection made during the transfer or refresh survives. Manual Refresh clears selection. Downloads preserve the selection and show the saved location in **Tasks**. Sorting keeps the selected keys and lists folders first. Changes in other buckets leave the current location alone. A terminal status is reported once and failures include the error. Run `node --test tests/ui-transfers.test.cjs tests/ui-picker-submit.test.cjs` to check these rules.
 
-In both editions, **Upload files** and **Upload folders** open the same local chooser. Select multiple rows or choose **Select all**. Use **Open** to go inside a directory or **Add current folder** to include the displayed folder itself. The chooser sends only metadata and selection references to the UI. Go verifies each file before and after staging, including its identity, size and modification time. The chooser excludes links, special files and device paths. Read failures are reported per file while earlier queued uploads continue. For desktop drag-and-drop over 64 MiB per file, use **Add files** or **Add folder** so the bytes stay outside WebView2.
+On Windows Desktop, **Upload files** accepts one or more files. **Upload folders** picks one folder at a time, including nested and empty folders. Repeat **Add folder** to combine trees in the same draft. If Windows cannot open the picker, Harbor explains why it is showing its web chooser. Cancelling a picker always returns to the draft.
+
+In the browser and web fallback, select multiple rows or choose **Select all**. Use **Open** to go inside a directory or **Add current folder** to include the displayed folder itself. Both picker flows send only metadata and selection references to the UI. Go verifies each file before and after staging, including its identity, size and modification time. Harbor excludes links, special files and device paths. Read failures during staging leave earlier queued uploads running. For desktop drag-and-drop over 64 MiB per file, use **Add files** or **Add folder** so the bytes stay outside WebView2.
 
 ## Save As
 
@@ -245,7 +248,7 @@ Choose **Download** for files, folders or a mixed selection. Harbor lists each s
 
 ## Upload picker
 
-The label and arrow on **Upload** both offer **Upload files** and **Upload folders**. Use **Add files** and **Add folder** to extend the draft before uploading. Both editions use Home, Downloads, Up and an editable local folder path. Cancel returns to the draft without adding items. Review the selected files, sizes and exact destination before choosing **Upload**. Harbor stages a private copy of each regular file (up to 5 GiB per file) before background upload. Cancellation, retry and cleanup leave the original files in place. Local file listing and upload endpoints use the same loopback, session, Host, and Origin protections as the other APIs.
+The label and arrow on **Upload** both offer **Upload files** and **Upload folders**. Use **Add files** and **Add folder** to extend the draft before uploading. Review the selected files, sizes and exact destination before choosing **Upload**. Harbor stages a private copy of each regular file (up to 5 GiB per file) before background upload. Cancellation, retry and cleanup leave the original files in place. Local file listing and upload endpoints use the same loopback, session, Host, and Origin protections as the other APIs.
 
 ## Reliability safeguards
 
