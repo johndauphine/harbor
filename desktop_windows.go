@@ -39,12 +39,23 @@ func runDesktop(dbPath string, noAutoTuning bool) error {
 }
 
 func desktopOptions(app *App) *options.App {
-	return desktopOptionsWithPickers(app, windowsPickers{upload: chooseWindowsUpload, save: chooseWindowsDownload})
+	return desktopOptionsWithPickers(app, windowsPickers{upload: chooseWindowsUpload, save: chooseWindowsDownload, certificate: chooseWindowsCertificate})
 }
 
 type windowsPickers struct {
-	upload func(context.Context, bool) ([]string, error)
-	save   func(context.Context, string) (string, error)
+	upload      func(context.Context, bool) ([]string, error)
+	save        func(context.Context, string) (string, error)
+	certificate func(context.Context) (string, error)
+}
+
+func chooseWindowsCertificate(window context.Context) (string, error) {
+	return wailsruntime.OpenFileDialog(window, wailsruntime.OpenDialogOptions{
+		Title: "Choose a custom CA file",
+		Filters: []wailsruntime.FileFilter{
+			{DisplayName: "PEM certificates", Pattern: "*.pem;*.crt;*.cer"},
+			{DisplayName: "All files", Pattern: "*.*"},
+		},
+	})
 }
 
 func chooseWindowsUpload(window context.Context, folder bool) ([]string, error) {
@@ -64,6 +75,16 @@ func desktopOptionsWithPickers(app *App, choose windowsPickers) *options.App {
 	var window context.Context
 	ready := make(chan struct{})
 	picker := &desktopDialogs{
+		certificate: func() (string, error) {
+			select {
+			case <-ready:
+				if choose.certificate != nil {
+					return choose.certificate(window)
+				}
+			default:
+			}
+			return "", errors.New("Certificate picker unavailable")
+		},
 		open: func(folder bool) ([]string, error) {
 			select {
 			case <-ready:

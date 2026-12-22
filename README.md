@@ -79,7 +79,7 @@ their existing locations and behavior. Closing the window cancels active work
 and waits up to 30 seconds for shutdown and journal persistence; interrupted
 transfers can be reviewed and retried after restart. The same database lock
 prevents browser and desktop instances from opening one store simultaneously.
-Windows Desktop uses Windows dialogs to choose uploads and download destinations.
+Windows Desktop uses Windows dialogs to choose uploads, download destinations and a custom CA file.
 The browser keeps Harbor’s local chooser. Both editions share the upload review,
 destination review, replacement decisions and new folders. Go stages the
 selected files on the computer running Harbor.
@@ -118,6 +118,8 @@ Build: `go build -o harbor .`. Cross-build Windows with `GOOS=windows GOARCH=arm
 ## Workspace UI
 
 Choose a saved connection in the left pane or under **Accounts**. The bucket list appears on the left. Select a bucket to see files on the right. Use the pencil beside the breadcrumbs to enter an exact path, or the magnifying glass to find names by prefix. A highlighted search button marks an active filter. Use Clear to remove it. Upload, Download, Open, Delete, New Folder and Refresh sit below the file list. Menu commands open the same review dialogs as their toolbar counterparts.
+
+For a private HTTPS endpoint, use **Custom CA file** in the connection form. Enter the absolute local path to a PEM certificate bundle, or choose **Browse…** in Windows Desktop. Picking a file only fills the path. Review it before choosing **Save connection**. Harbor checks the certificate when connecting. If a saved path is unreadable or contains no PEM certificates, edit the connection and correct it. This setting leaves Windows trust settings unchanged.
 
 Click a file or folder once to select it. Double-click a folder or press **Enter** to browse it. Use **Backspace**, the **..** row or the Up button to return. Hold **Ctrl** while clicking to toggle individual entries or **Shift** to select a range. **Ctrl+A** selects all loaded rows, including folders. Right-click within a selection to act on the whole group or outside it to target a single row. Right-click the empty list area to clear the selection. See [Basic transfer controls](docs/basic-transfer-workspace.md) for shortcut, menu and platform details.
 

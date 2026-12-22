@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 )
 
@@ -36,10 +37,62 @@ func desktopHandler(app *App, picker *desktopDialogs) http.Handler {
 // the same chooser as the web fallback. Never hold a profile or chooser lock
 // while waiting for the user to close the dialog.
 type desktopDialogs struct {
-	mu    sync.Mutex
-	open  func(folder bool) ([]string, error)
-	save  func(suggested string) (string, error)
-	draft *desktopSaveDraft
+	mu          sync.Mutex
+	open        func(folder bool) ([]string, error)
+	save        func(suggested string) (string, error)
+	certificate func() (string, error)
+	draft       *desktopSaveDraft
+}
+
+// Browse only proposes an editable CA path. The page supplies no filesystem
+// input, and selecting a file never reads its contents or changes trust.
+func (p *desktopDialogs) serveCertificate(w http.ResponseWriter, r *http.Request) {
+	var in *struct{}
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&in) != nil || in == nil || decoder.Decode(&struct{}{}) != io.EOF {
+		http.Error(w, "Invalid certificate picker request", http.StatusBadRequest)
+		return
+	}
+	if !p.mu.TryLock() {
+		http.Error(w, "Another desktop selection is in progress", http.StatusConflict)
+		return
+	}
+	defer p.mu.Unlock()
+	if r.Context().Err() != nil {
+		return
+	}
+	if p.certificate == nil {
+		http.Error(w, "Windows picker unavailable. Enter the CA file path manually.", http.StatusServiceUnavailable)
+		return
+	}
+	path, err := p.certificate()
+	if r.Context().Err() != nil {
+		return
+	}
+	if err != nil {
+		http.Error(w, "Windows picker unavailable. Enter the CA file path manually.", http.StatusServiceUnavailable)
+		return
+	}
+	if path != "" && !localCertificateFile(path) {
+		http.Error(w, "Choose a regular local certificate file without links.", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct{ Path string }{path})
+}
+
+func localCertificateFile(path string) bool {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !safeLocalName(filepath.Base(path)) {
+		return false
+	}
+	root, err := checkedDownloadDirectory(filepath.Dir(path))
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	info, err := root.Lstat(filepath.Base(path))
+	return err == nil && info.Mode().IsRegular() && !localLink(info)
 }
 
 func (p *desktopDialogs) serveUpload(w http.ResponseWriter, r *http.Request, app *App, chooser *uploadChooser) {

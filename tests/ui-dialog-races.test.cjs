@@ -9,12 +9,13 @@ class Element{
 function deferred(){let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no});return{promise,resolve,reject}}
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const folder=(name,folders=[])=>({Path:name,Home:'/home',Parent:'/',Folders:folders});
-async function setup(){
+async function setup(desktop=false){
  const elements=new Map(),get=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id)},requests=[];
  const responders={profiles:()=>[{ID:'one',Name:'One',Identity:'identity-one'}],save:req=>req.Profile,buckets:()=>['bucket'],browse:req=>({Objects:[{Key:'current.txt',Size:1,Folder:false}],Next:'',ConnectionIdentity:'identity-'+req.ProfileID}),transfers:()=>[],'save-locations':req=>folder(req.Path||'/home',['child']),download:()=>({ID:'download'})};
  const context={document:{getElementById:get,createElement:()=>new Element()},location:{hash:'#test',pathname:'/'},sessionStorage:{getItem(){},setItem(){}},history:{replaceState(){}},setInterval(){},setTimeout,clearTimeout,confirm:()=>true,
  FormData:class{get(name){return get('connection-'+name).value}has(name){return !!get('connection-'+name).checked}},
  fetch:async(url,options)=>{const route=url.slice('/api/'.length),data=JSON.parse(options.body);requests.push({route,data});assert.ok(responders[route],'Unexpected route '+route);const value=await responders[route](data);return{ok:true,json:async()=>value}}};
+ if(desktop)context.window={runtime:{}};
  vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../frontend/app.js'),'utf8'),context);await tick();
  return{context,get,set:(route,fn)=>responders[route]=fn,calls:route=>requests.filter(req=>req.route===route).map(req=>req.data),edit:(name='One')=>context.editConnection({ID:'one',Name:name}),submit:()=>get('form').onsubmit({preventDefault(){},target:get('form')}),openSave:()=>context.saveDownload({ProfileID:'one',Bucket:'bucket',Key:'report.txt',ConnectionIdentity:'identity-one'}),save:()=>get('save-form').onsubmit({preventDefault(){}})};
 }
@@ -96,6 +97,66 @@ test('displayed save-folder controls disable during navigation and detached cont
  const h=await setup();await h.openSave();const child=h.get('save-folders').children[0],pending=deferred();h.set('save-locations',()=>pending.promise);const navigation=child.click();
  assert.equal(child.disabled,true);const count=h.calls('save-locations').length;await child.click();assert.equal(h.calls('save-locations').length,count,'handler must also reject pending activation');
  pending.resolve(folder('/new',['new-child']));await navigation;const current=h.get('save-folders').children[0];assert.equal(current.disabled,false);await child.click();assert.equal(h.calls('save-locations').length,count,'detached old listings cannot navigate');
+});
+
+test('CA Browse fills only the editable path and never saves, tests or alters credentials',async()=>{
+ const h=await setup(true);h.edit();
+ const button=h.get('ca-browse'),field=h.get('connection-CAFile'),focus=[];
+ assert.equal(button.hidden,false);
+ button.focus=()=>focus.push('button');field.focus=()=>focus.push('field');
+ h.get('ca-error').focus=()=>focus.push('error');
+ h.get('connection-SecretKey').value='synthetic replacement';h.get('connection-SecretKey').oninput();
+ const result='C:\\test\\cert à.pem';
+ h.set('desktop-ca-pick',()=>({Path:result}));await button.click();
+ assert.equal(field.value,result);assert.equal(h.get('connection-Name').value,'One');
+ assert.deepEqual(h.calls('desktop-ca-pick'),[{}]);
+ h.set('desktop-ca-pick',()=>({Path:''}));await button.click();
+ assert.equal(field.value,result);assert.equal(h.get('ca-error').textContent,'');
+ h.set('desktop-ca-pick',()=>{throw Error('Enter the CA file path manually.')});await button.click();
+ assert.equal(field.value,result);assert.match(h.get('ca-error').textContent,/manually/);
+ assert.deepEqual(focus,['field','button','error']);
+ assert.equal(h.calls('save').length+h.calls('test').length+h.calls('buckets').length,0);
+ field.value='C:\\manual.pem';field.oninput();assert.equal(h.get('ca-error').textContent,'');
+ await h.submit();
+ assert.equal(h.calls('save')[0].Profile.CAFile,field.value);
+ assert.equal(h.calls('save')[0].Secret.SecretKey,'synthetic replacement');
+});
+test('certificate chooser ignores late results after manual edits, dismissal and newer drafts',async()=>{
+ for(const change of ['edit','close','escape','newer']){
+  const h=await setup(true),slow=deferred(),next=deferred();h.edit();
+  const field=h.get('connection-CAFile'),button=h.get('ca-browse');
+  h.set('desktop-ca-pick',()=>slow.promise);
+  const picking=button.click();await button.click();await h.submit();
+  assert.equal(h.calls('desktop-ca-pick').length,1);assert.equal(h.calls('save').length,0);
+  assert.ok(button.disabled&&h.get('connection-save').disabled);
+  if(change==='edit'){field.value='typed.pem';field.oninput()}
+  if(change==='close')h.get('close').click();
+  if(change==='escape'){h.get('connection').oncancel();h.get('connection').close()}
+  let newer;
+  if(change==='newer'){
+   h.edit('New');h.set('desktop-ca-pick',()=>next.promise);newer=button.click();
+  }
+  slow.resolve({Path:'old.pem'});await picking;
+  assert.equal(field.value,change==='edit'?'typed.pem':'');
+  if(newer){
+   assert.ok(button.disabled&&h.get('connection-save').disabled);
+   next.resolve({Path:'new.pem'});await newer;assert.equal(field.value,'new.pem');
+  }
+  assert.equal(button.disabled,false);assert.equal(h.get('connection-save').disabled,false);
+ }
+});
+test('browser CA path remains manual and a pending desktop save cannot open Browse',async()=>{
+ for(const desktop of [false,true]){
+  const h=await setup(desktop),slow=deferred();h.edit();
+  assert.equal(h.get('ca-browse').hidden,!desktop);
+  if(!desktop)await h.get('ca-browse').click();
+  h.get('connection-CAFile').value='/fixture/manual.pem';
+  h.set('save',()=>slow.promise);const saving=h.submit();
+  await h.get('ca-browse').click();assert.equal(h.calls('desktop-ca-pick').length,0);
+  assert.equal(h.calls('save')[0].Profile.CAFile,'/fixture/manual.pem');
+  slow.reject(Error('Synthetic failure'));await saving;
+  assert.equal(h.get('ca-browse').disabled,false);
+ }
 });
 
 test('one connection draft submits once while pending and releases the guard after a failed save',async()=>{

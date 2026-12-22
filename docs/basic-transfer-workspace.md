@@ -1,6 +1,6 @@
 # Basic S3 transfers in Harbor
 
-This guide describes development builds after v1.1.0. Harbor’s local browser and Windows editions share the file list, command handlers, transfer review and Go transfer engine. Local navigation uses the filesystem on the computer running Harbor. Windows supplies the upload and download pickers, window controls and placement. Operating system permission requests remain under system control.
+This guide describes development builds after v1.1.0. Harbor’s local browser and Windows editions share the file list, command handlers, transfer review and Go transfer engine. Local navigation uses the filesystem on the computer running Harbor. Windows supplies the upload, download and certificate pickers, window controls and placement. Operating system permission requests remain under system control.
 
 ## Working with the file list
 
@@ -62,6 +62,8 @@ The tab strip and **View** menu use the same order as the observed Windows clien
 | Event log | Show the most recent 500 observed transfer state changes and Open outcomes in this session. This view resets when the workspace reloads. |
 
 ## Local file handling
+
+**Custom CA file** stays editable in the shared connection form. Windows Desktop adds **Browse…** to select a single local file. Cancel keeps the earlier value. If the picker is unavailable, enter an absolute path manually, as in the browser. Picking a file does not save or test the connection, upload a certificate or install it in Windows. **Save connection** stores the path in the profile. Harbor reads the PEM certificates when connecting. Use only a trusted bundle. Correct an invalid saved path in **Edit connection**.
 
 The upload chooser passes names and sizes to the interface. Windows returns paths directly to Go. The desktop picker request accepts only the destination and choice of files or a folder. For the web chooser, Go issues an opaque location reference and accepts only names from that directory. Explicit selection returns relative paths, metadata and destination-bound file references. No endpoint serves local file contents. The local upload endpoint rejects a raw filesystem path. Successful submission consumes each file reference. A connection edit, a different bucket or key, a missing reference or a different session cannot redirect it.
 
