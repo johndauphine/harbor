@@ -926,14 +926,75 @@ $('save-form').onsubmit=async e=>{
 
 
 const transferStates=new Map(),transferRows=new Map(),transferActivity=new Map();let pollingTransfers=false,transferOrder='',pollWarning='';
-async function transfers(){
- if(pollingTransfers)return;
+function initNotificationSettings(){
+  const menu=$('tools-menu'),check=$('notify-batches'),status=$('notify-status'),retry=$('notify-retry');
+  const unsaved='Windows notifications are off for this session. Could not save the change. Use Tools → Retry saving Off before restarting.';
+  const unknown='Could not verify the change. Check the Windows notifications setting.';
+  $('windows-alerts').hidden=false;
+  let request=0,saving=false,timer;
+  async function notifications(change){
+    if(saving)return;
+    const revision=++request;
+    clearTimeout(timer);
+    if(change){
+      saving=true;
+      check.setAttribute('aria-disabled','true');
+      retry.setAttribute('aria-disabled','true');
+      status.textContent='Saving…';
+    }
+    try{
+      const state=await api('desktop-notifications',change||{});
+      if(revision!==request)return;
+      check.checked=state.Enabled;
+      check.disabled=false;
+      if(state.Unsaved){
+        if(change||retry.hidden)message(unsaved);
+        retry.hidden=false;
+      }else{
+        if(document.activeElement===retry)check.focus();
+        retry.hidden=true;
+        if([unsaved,unknown].includes($('message').textContent))message('');
+      }
+      if(status.textContent!==state.Message)status.textContent=state.Message;
+      if(menu.open&&state.Enabled)timer=setTimeout(()=>{if(menu.open)notifications()},1500);
+    }catch{
+      if(revision!==request)return;
+      // The response may have been lost after saving. Re-read before
+      // presenting a checked box as the current preference.
+      check.disabled=true;
+      status.textContent='Could not verify notifications. Reopen Tools to retry. Tasks is still available.';
+      if(change){
+        message(unknown);
+        timer=setTimeout(()=>notifications(),500);
+      }
+    }finally{
+      if(change){
+        saving=false;
+        check.removeAttribute('aria-disabled');
+        retry.removeAttribute('aria-disabled');
+      }
+    }
+  }
+  check.onclick=e=>{if(saving)e.preventDefault()};
+  check.onchange=()=>notifications({Enabled:check.checked});
+  retry.onclick=()=>notifications({Enabled:false});
+  menu.addEventListener('toggle',()=>{if(menu.open)notifications();else clearTimeout(timer)});
+}
+
+let transferPoll=0;
+async function transfers(fromNotification=false){
+ // Notification navigation needs state sampled after the click. An older
+ // in-flight poll must not overwrite those rows or steal back the filter.
+ if(pollingTransfers&&!fromNotification)return;
+ const revision=++transferPoll;
  pollingTransfers=true;
  try{
   const list=await api('transfers');
+  if(revision!==transferPoll)return;
   for(const [id,end] of pendingBatchEnds){
    try{await api('desktop-batch',end);pendingBatchEnds.delete(id)}catch{break}
   }
+  if(revision!==transferPoll)return;
   if(!pendingBatchEnds.size&&$('message').textContent===batchTrackingWarning)message('');
   const focused=document.activeElement?.closest?.('.transfer-row')?document.activeElement:null;
   if(pollWarning&&$('message').textContent===pollWarning)message('');
@@ -996,7 +1057,7 @@ async function transfers(){
   // The API returns insertion order. Prefer the latest new problem, then
   // the latest new task, without stealing scroll position on ordinary polls.
   const revealTransfers=newProblem||newWork;
-  if(revealTransfers&&$('transfer-panel'))$('transfer-panel').open=true;
+  if(!fromNotification&&revealTransfers&&$('transfer-panel'))$('transfer-panel').open=true;
   // Keep recovery and live work above history, moving existing nodes only when order changes.
   const needsAttention=t=>t.Status==='failed'||t.SaveError||t.CleanupError;
   const isActive=t=>['running','queued','stopping','cancelling'].includes(t.Status);
@@ -1010,7 +1071,7 @@ async function transfers(){
   const stopped=list.filter(t=>t.Status==='stopped').length,cancelled=list.filter(t=>t.Status==='cancelled').length;
   if(summary)summary.textContent=list.length?[active+' active',...(stopped?[stopped+' stopped']:[]),attention+' need attention',...(cancelled?[cancelled+' cancelled']:[]),list.filter(t=>t.Status==='completed').length+' completed'].join(' · '):'No transfers yet';
   if(!list.length)$('transfers').textContent='Upload or download a file to see progress here.';
-  workspaceUI?.updateTasks(list,revealTransfers,focused);
+  workspaceUI?.updateTasks(list,fromNotification?null:revealTransfers,focused);
   const changed=list.filter(t=>['completed','failed','cancelled'].includes(t.Status)&&transferStates.get(t.ID)!==t.Status);
   for(const t of list)transferStates.set(t.ID,t.Status);
   let refreshError='';
@@ -1021,16 +1082,17 @@ async function transfers(){
   if(finished.length){
    try{refreshError=await refreshAfterUpload(resetSelection)}catch(e){refreshError='Listing refresh failed: '+e.message}
   }
-  if(changed.length){
+  if(revision===transferPoll&&changed.length){
    const summaries=changed.map(t=>{const verb=t.Direction==='upload'?'Upload':'Download';return verb+' '+(t.Status==='completed'?(t.Direction==='download'?'saved':'completed'):t.Status)+': '+t.Key+(t.Status==='failed'?' — '+(t.Error||'Unknown error'):'')});
    if(refreshError)summaries.push(refreshError);
    message(summaries.join(' · '));
   }
  }catch(e){
+  if(revision!==transferPoll)return;
   workspaceUI?.clearRates();
   pollWarning='Unable to update transfer status: '+e.message;
   message(pollWarning);
- }finally{pollingTransfers=false}
+ }finally{if(revision===transferPoll)pollingTransfers=false}
 }
 setInterval(transfers,1000);
 

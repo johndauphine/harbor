@@ -242,6 +242,13 @@ func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.H
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		if picker != nil {
 			switch r.URL.Path {
+			case "/api/desktop-notifications":
+				if picker.notifications == nil {
+					http.Error(w, "Windows notifications unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				picker.notifications.serve(w, r)
+				return
 			case "/api/desktop-batch":
 				a.serveBatch(w, r)
 				return

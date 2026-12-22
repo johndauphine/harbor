@@ -43,12 +43,13 @@ func desktopHandler(app *App, picker *desktopDialogs) http.Handler {
 // the same chooser as the web fallback. Never hold a profile or chooser lock
 // while waiting for the user to close the dialog.
 type desktopDialogs struct {
-	mu          sync.Mutex
-	drops       desktopDrops
-	open        func(folder bool) ([]string, error)
-	save        func(suggested string) (string, error)
-	certificate func() (string, error)
-	draft       *desktopSaveDraft
+	notifications *desktopNotifications
+	mu            sync.Mutex
+	drops         desktopDrops
+	open          func(folder bool) ([]string, error)
+	save          func(suggested string) (string, error)
+	certificate   func() (string, error)
+	draft         *desktopSaveDraft
 }
 
 // Browse only proposes an editable CA path. The page supplies no filesystem

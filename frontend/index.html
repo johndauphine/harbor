@@ -73,9 +73,16 @@
         <label>Appearance <select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
       </div>
     </details>
-    <details>
+    <details id="tools-menu">
       <summary>Tools</summary>
-      <div class="menu"><button id="performance">Transfer performance…</button></div>
+      <div class="menu">
+        <button id="performance">Transfer performance…</button>
+        <div id="windows-alerts" hidden>
+          <label>Windows notifications <input id="notify-batches" type="checkbox" aria-describedby="notify-status" disabled></label>
+          <p id="notify-status" role="status">Checking settings…</p>
+          <button id="notify-retry" type="button" hidden>Retry saving Off</button>
+        </div>
+      </div>
     </details>
     <details>
       <summary>Help</summary>

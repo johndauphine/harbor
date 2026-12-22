@@ -259,7 +259,7 @@ type desktopProgress struct {
 	permille int
 }
 
-func (a *App) monitorDesktop(update func(desktopProgress)) {
+func (a *App) monitorDesktop(update func(desktopProgress, []batchSummary)) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.closing {
@@ -273,11 +273,10 @@ func (a *App) monitorDesktop(update func(desktopProgress)) {
 		for {
 			select {
 			case <-a.ctx.Done():
-				update(desktopProgress{})
+				update(desktopProgress{}, nil)
 				return
 			case now := <-tick.C:
-				p, _ := a.batchProgress(now)
-				update(p)
+				update(a.batchProgress(now))
 			}
 		}
 	}()

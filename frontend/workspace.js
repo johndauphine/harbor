@@ -54,7 +54,7 @@ workspaceUI = (() => {
     if (target.closest('summary')) {
       closeMenus(target);
       syncCommands();
-    } else if (!target.closest('select, .menu label, #account-switch')) {
+    } else if (!target.closest('select, .menu label, #account-switch, #notify-retry')) {
       // An HTML dialog returns focus to the element that had it at showModal.
       // Keep that target visible after the menu and any submenu are closed.
       const menu = target.closest('#menubar > details[open], #buckets details[open]');
@@ -797,6 +797,26 @@ workspaceUI = (() => {
     showTab($('tasks-tab'));
     applyFilter();
   };
+  let pendingActivation=false;
+  $('tasks-tab').addEventListener('blur',()=>{pendingActivation=false});
+  if(desktopShell){
+    initNotificationSettings();
+    window.runtime.EventsOn?.('harbor:show-transfers',focusTransfers);
+  }
+  function resultsView(list){
+    return list.length&&list.every(t=>taskGroup(t)==='history')?'history':'all';
+  }
+  async function focusTransfers(){
+    if(document.querySelector('dialog[open]'))return;
+    const tab=$('tasks-tab');
+    closeMenus();dismiss();
+    filter=resultsView(latest);
+    showTab(tab);
+    applyFilter();
+    tab.focus({preventScroll:true});
+    pendingActivation=true;
+    return transfers(true);
+  }
   const sampleLifetime = 5000;
   let rateExpiry;
   function clearRates() {
@@ -809,6 +829,13 @@ workspaceUI = (() => {
   }
   function updateTasks(list, reveal, previousFocus) {
     latest = list;
+    // Use the first successful snapshot, even if the original click's
+    // refresh failed. Moving focus, switching tabs or opening a review wins.
+    if(pendingActivation){
+      pendingActivation=false;
+      if(panel.open&&activeTab===$('tasks-tab')&&document.activeElement===activeTab&&
+         !document.querySelector('dialog[open]'))filter=resultsView(list);
+    }
     logTransfers(list);
     const now = performance.now();
     let speed = 0;
@@ -863,7 +890,7 @@ workspaceUI = (() => {
   update();
   applyFilter();
   updateBulkActions();
-  return {icon, accountsChanged, update, updateTasks, clearRates, revealLocation, objectMenu, inspectSelection, logEvent};
+  return {icon, accountsChanged, update, updateTasks, clearRates, revealLocation, objectMenu, inspectSelection, logEvent, focusTransfers};
 })();
 // Load history before the first second of interaction so a fast transfer
 // cannot be mistaken for a completed task from an earlier session.

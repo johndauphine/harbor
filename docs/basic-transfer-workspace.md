@@ -40,6 +40,16 @@ On Windows Desktop, the taskbar follows all transfers in the window, even when m
 
 Once sizes are known, Harbor combines bytes across active batches, including files already completed in each batch. Yellow indicates stopped work when nothing else is running. Red indicates a failure and remains briefly after the batch ends. A cancelled or completed batch leaves the indicator. Check **Tasks** and transfer history for individual results, especially if the Windows shell cannot show progress or groups multiple windows together. Closing Harbor still stops work.
 
+### Windows transfer notifications
+
+Choose **Tools → Windows notifications** to enable alerts for the current Harbor Desktop store. This is off by default. An enabled window has a notification-area icon while it is running. A different `--db` store has its own preference. The browser edition has no notification setting.
+
+Turning notifications off takes effect immediately. If saving that choice fails, the status bar warns that the change only applies to this session. Use **Tools → Retry saving Off** before restarting. The retry keeps notifications disabled.
+
+Harbor sends one silent summary when a reviewed batch finishes or needs attention. Counts cover completed, failed, stopped, cancelled and skipped files, plus folder entries. Stopping while adding items is reported separately. Resuming a stopped batch does not repeat its alert. Retrying a failed or cancelled transfer is a new attempt. Opening a temporary copy, reloading the page and reopening Harbor do not replay history.
+
+Select an alert or its icon to return to **Tasks**, or to transfer history if only finished work remains. A pending dialog keeps control. Activation cannot open a file or queue work. Alerts contain no file paths, account names, object keys or credentials. Windows can group or suppress alerts, and the Tools menu reports shell failures. Use **Tasks** and **View → Transfer history** to check the results. Nothing runs in the background after Harbor closes.
+
 ### Open a file
 
 Both editions ask the Go process on the local computer to download the selected object. Only the current request may launch an application. The handler checks the connection identity, uses the listed ETag when available, and accepts no local path or application name. It hands off a completed regular file in its own `harbor-open-*` directory under the system temporary folder. Windows preserves its protection for downloaded files. Operating system warnings and application choices are still controlled by the system.

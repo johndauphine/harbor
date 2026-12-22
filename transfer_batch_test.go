@@ -468,7 +468,7 @@ func TestBatchRestoredStopAndShutdown(t *testing.T) {
 		t.Fatal("stale paused indicator")
 	}
 	last := desktopProgress{mode: progressNormal}
-	a.monitorDesktop(func(p desktopProgress) { last = p })
+	a.monitorDesktop(func(p desktopProgress, _ []batchSummary) { last = p })
 	if err := a.shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
