@@ -205,12 +205,16 @@ func TestParallelDownloadRecovery(t *testing.T) {
 				app.mu.Unlock()
 			}
 			fail.Store(false)
+			desktopHandler(app, &desktopDialogs{reveal: func(Transfer) error { return nil }})
 			if err = app.RetryTransfer(tr.ID); err != nil {
 				t.Fatal(err)
 			}
 			result := awaitJournalTransfer(t, app, tr.ID)
 			if result.Status != "completed" {
 				t.Fatalf("retry failed: %+v", result)
+			}
+			if !result.canReveal() {
+				t.Fatal("recovered download lost its saved file identity")
 			}
 			got, err := os.ReadFile(target)
 			if err != nil || !bytes.Equal(got, payload) {

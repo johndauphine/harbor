@@ -274,6 +274,7 @@ func TestDesktopWindowSmoke(t *testing.T) {
 	folderAttempt := 0
 	caAttempts := 0
 	var singleSaveAttempts int
+	var revealAttempts atomic.Int32
 	opts := desktopOptionsWithPickers(app, windowsPickers{upload: func(_ context.Context, directory bool) ([]string, error) {
 		if !directory {
 			return nil, fmt.Errorf("simulate unavailable Windows picker")
@@ -296,6 +297,16 @@ func TestDesktopWindowSmoke(t *testing.T) {
 		default:
 			return "", errors.New("unavailable")
 		}
+	}, reveal: func(task Transfer) error {
+		return revealSavedFile(task, func(path string) error {
+			if path != filepath.Join(dir, "Bundle", "Week", "note.txt") {
+				return errors.New("unexpected reveal path")
+			}
+			if revealAttempts.Add(1) == 1 {
+				return errRevealChanged
+			}
+			return nil
+		})
 	}, save: func(_ context.Context, suggested string) (string, error) {
 		if suggested != "" {
 			singleSaveAttempts++
@@ -605,6 +616,29 @@ func TestDesktopWindowSmoke(t *testing.T) {
   get('events-tab').click();
   if(!get('events-view').innerText.includes('Opened')||!get('events-view').innerText.includes('desktop.txt'))throw Error('Missing Open event');
   get('tasks-tab').click();
+  await until(()=>!pollingTransfers,'Waiting for Open history');
+  await transfers();
+  get('task-history').click();
+  const savedRow=transferRows.get(nested.ID).row;
+  const reveal=savedRow.querySelector('.transfer-notice button');
+  if(savedRow.hidden||reveal?.textContent!=='Show in Explorer'||document.querySelectorAll('.transfer-notice button').length!==2)throw Error('Missing saved files or Open/upload offered Reveal');
+  reveal.focus();reveal.click();
+  await until(()=>get('message').textContent.startsWith('Unable to show the saved file'),'Missing Explorer error');
+  await transfers();
+  if(document.activeElement!==reveal)throw Error('Polling lost the Explorer button');
+  const contextRow=row=>row.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:320,clientY:155}));
+  const revealCommand=()=>[...menu.querySelectorAll('button')].find(b=>b.textContent==='Show in Explorer');
+  savedRow.click();
+  transferRows.get(download.ID).row.dispatchEvent(new MouseEvent('click',{bubbles:true,ctrlKey:true}));
+  contextRow(savedRow);
+  if(revealCommand())throw Error('Explorer offered an ambiguous group command');
+  menu.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  transferRows.get(download.ID).row.click();
+  contextRow(savedRow);
+  if(!revealCommand())throw Error('Context menu omitted Show in Explorer');
+  revealCommand().click();
+  await until(()=>get('message').textContent.includes('Requested selection'),'Explorer context menu targeted another task');
+  document.querySelector('[data-filter=all]').click();
   const filters=[...get('task-filters').querySelectorAll('button')];
   if(filters.map(b=>b.dataset.filter).join(',')!=='running,queued,stopped,failed,all')throw Error('Task filter order differs');
   const findTask=async(id)=>(await api('transfers')).find(t=>t.ID===id);
@@ -705,6 +739,9 @@ func TestDesktopWindowSmoke(t *testing.T) {
 	}
 	if !opened.Load() {
 		t.Fatal("Open did not hand the file to the default application")
+	}
+	if revealAttempts.Load() != 2 {
+		t.Fatal("unexpected number of Explorer calls")
 	}
 	if large && !largeUploaded.Load() {
 		t.Fatal("large upload bytes did not reach storage")

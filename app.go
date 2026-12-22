@@ -75,6 +75,7 @@ type downloadTarget struct {
 }
 
 type Transfer struct {
+	CanReveal          bool `json:",omitempty"`
 	OpenCopy           bool `json:",omitempty"`
 	ConnectionIdentity string
 	multipartID        string
@@ -88,6 +89,7 @@ type Transfer struct {
 	CleanupError       string
 	attempt            uint64
 	destination        *downloadTarget
+	saved              *saveSnapshot
 	ID                 string
 	Direction          string
 	Key                string
@@ -105,6 +107,7 @@ type Transfer struct {
 	cancel             context.CancelFunc
 }
 type App struct {
+	desktopHistory   bool
 	openLocalFile    func(string) error
 	journalEnabled   bool
 	transferCache    string
@@ -807,6 +810,11 @@ func (a *App) run(id string, attempt uint64) {
 		return
 	}
 	spec := *t
+	// Only the worker writes this snapshot until it commits completion.
+	spec.saved = nil
+	if a.desktopHistory && t.Direction == "download" && t.destination != nil && !t.OpenCopy {
+		spec.saved = &saveSnapshot{}
+	}
 	a.mu.Unlock()
 	err := a.execute(ctx, spec)
 	a.mu.Lock()
@@ -840,6 +848,7 @@ func (a *App) run(id string, attempt uint64) {
 		t.Status = "completed"
 		t.Done = t.Total
 		if t.destination != nil {
+			t.saved = spec.saved
 			t.SavedPath = t.destination.Path
 			t.SavedAt = time.Now()
 			t.SaveError = ""
@@ -1042,6 +1051,7 @@ func (a *App) execute(ctx context.Context, t Transfer) (resultErr error) {
 	if e == nil {
 		e = f.Sync()
 	}
+	t.identifyDownload(f)
 	closeErr := f.Close()
 	if e != nil {
 		return e

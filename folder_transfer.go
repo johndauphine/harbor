@@ -226,6 +226,7 @@ func (t Transfer) publishDownload(root *os.Root, temp, name string) error {
 	if err := treeDirectories(root, filepath.Dir(name), false); err != nil {
 		return err
 	}
+	t.identifyDestination(root, temp, name)
 	if t.destination == nil || t.destination.Overwrite {
 		return root.Rename(temp, name)
 	}

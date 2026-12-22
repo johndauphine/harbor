@@ -39,10 +39,11 @@ func runDesktop(dbPath string, noAutoTuning bool) error {
 }
 
 func desktopOptions(app *App) *options.App {
-	return desktopOptionsWithPickers(app, windowsPickers{upload: chooseWindowsUpload, save: chooseWindowsDownload, certificate: chooseWindowsCertificate})
+	return desktopOptionsWithPickers(app, windowsPickers{upload: chooseWindowsUpload, save: chooseWindowsDownload, certificate: chooseWindowsCertificate, reveal: showInExplorer})
 }
 
 type windowsPickers struct {
+	reveal      func(Transfer) error
 	upload      func(context.Context, bool) ([]string, error)
 	save        func(context.Context, string) (string, error)
 	certificate func(context.Context) (string, error)
@@ -76,6 +77,7 @@ func desktopOptionsWithPickers(app *App, choose windowsPickers) *options.App {
 	var window context.Context
 	ready := make(chan struct{})
 	picker := &desktopDialogs{
+		reveal:        choose.reveal,
 		notifications: notifications,
 		certificate: func() (string, error) {
 			select {

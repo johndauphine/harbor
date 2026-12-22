@@ -112,7 +112,7 @@ func TestDownloadVerificationCancellationPreservesRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer root.Close()
-				valid, err := verifyPublishedDownload(context.Background(), root, name, cp)
+				valid, err := (Transfer{}).verifyPublishedDownload(context.Background(), root, name, cp)
 				if err != nil || !valid {
 					t.Fatalf("published verification could not retry: valid=%v err=%v", valid, err)
 				}
