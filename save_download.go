@@ -16,6 +16,7 @@ type SaveResult struct {
 	ID             string
 	Path           string
 	NeedsOverwrite bool
+	Confirmation   string `json:",omitempty"`
 }
 type SaveLocations struct {
 	Path       string

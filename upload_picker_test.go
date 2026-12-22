@@ -42,7 +42,7 @@ func TestSharedUploadReview(t *testing.T) {
 			var selections []string
 			if desktop {
 				host = "wails.localhost"
-				handler = desktopHandler(app, &desktopUploadPicker{open: func(bool) ([]string, error) {
+				handler = desktopHandler(app, &desktopDialogs{open: func(bool) ([]string, error) {
 					return selections, nil
 				}})
 			}

@@ -70,6 +70,8 @@ type downloadTarget struct {
 	Root               string
 	Overwrite          bool
 	ConnectionIdentity string
+	// Persist the destination reviewed in the Windows picker across Stop/Start.
+	Review *saveSnapshot `json:",omitempty"`
 }
 
 type Transfer struct {

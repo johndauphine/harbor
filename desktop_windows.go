@@ -39,7 +39,12 @@ func runDesktop(dbPath string, noAutoTuning bool) error {
 }
 
 func desktopOptions(app *App) *options.App {
-	return desktopOptionsWithPicker(app, chooseWindowsUpload)
+	return desktopOptionsWithPickers(app, windowsPickers{upload: chooseWindowsUpload, save: chooseWindowsDownload})
+}
+
+type windowsPickers struct {
+	upload func(context.Context, bool) ([]string, error)
+	save   func(context.Context, string) (string, error)
 }
 
 func chooseWindowsUpload(window context.Context, folder bool) ([]string, error) {
@@ -53,19 +58,29 @@ func chooseWindowsUpload(window context.Context, folder bool) ([]string, error) 
 	return wailsruntime.OpenMultipleFilesDialog(window, wailsruntime.OpenDialogOptions{Title: "Add files to upload"})
 }
 
-func desktopOptionsWithPicker(app *App, choose func(context.Context, bool) ([]string, error)) *options.App {
+func desktopOptionsWithPickers(app *App, choose windowsPickers) *options.App {
 	saved := app.loadWindowPreference()
 	var showOnce sync.Once
 	var window context.Context
 	ready := make(chan struct{})
-	picker := &desktopUploadPicker{open: func(folder bool) ([]string, error) {
-		select {
-		case <-ready:
-			return choose(window, folder)
-		default:
-			return nil, errors.New("Desktop window is not ready")
-		}
-	}}
+	picker := &desktopDialogs{
+		open: func(folder bool) ([]string, error) {
+			select {
+			case <-ready:
+				return choose.upload(window, folder)
+			default:
+				return nil, errors.New("Desktop window is not ready")
+			}
+		},
+		save: func(suggested string) (string, error) {
+			select {
+			case <-ready:
+				return choose.save(window, suggested)
+			default:
+				return "", errors.New("Desktop window is not ready")
+			}
+		},
+	}
 	opts := &options.App{
 		Title: "Harbor", Width: windowMinWidth, Height: windowMinHeight,
 		MinWidth: windowMinWidth, MinHeight: windowMinHeight, StartHidden: true,

@@ -12,7 +12,7 @@ import (
 // desktopHandler is only mounted in Wails' private asset server. No TCP
 // listener or browser session token is exposed by the desktop application.
 // Reuse the browser API's admission, cancellation, validation and size limits.
-func desktopHandler(app *App, picker *desktopUploadPicker) http.Handler {
+func desktopHandler(app *App, picker *desktopDialogs) http.Handler {
 	const host = "wails.localhost"
 	const token = "private-desktop-transport"
 	api := workspaceHandler(app, host, token, picker)
@@ -35,12 +35,14 @@ func desktopHandler(app *App, picker *desktopUploadPicker) http.Handler {
 // Only the native dialog can provide paths. Its results stay in Go and enter
 // the same chooser as the web fallback. Never hold a profile or chooser lock
 // while waiting for the user to close the dialog.
-type desktopUploadPicker struct {
-	mu   sync.Mutex
-	open func(folder bool) ([]string, error)
+type desktopDialogs struct {
+	mu    sync.Mutex
+	open  func(folder bool) ([]string, error)
+	save  func(suggested string) (string, error)
+	draft *desktopSaveDraft
 }
 
-func (p *desktopUploadPicker) serve(w http.ResponseWriter, r *http.Request, app *App, chooser *uploadChooser) {
+func (p *desktopDialogs) serveUpload(w http.ResponseWriter, r *http.Request, app *App, chooser *uploadChooser) {
 	var in struct {
 		uploadScope
 		Folder bool
@@ -60,7 +62,7 @@ func (p *desktopUploadPicker) serve(w http.ResponseWriter, r *http.Request, app 
 		identity, err := app.connectionIdentity(in.ProfileID)
 		return r.Context().Err() == nil && err == nil && identity == in.ConnectionIdentity
 	}
-	if !valid() {
+	if !valid() || p.open == nil {
 		http.Error(w, "Refresh and review the upload destination", http.StatusBadRequest)
 		return
 	}

@@ -181,7 +181,8 @@ func TestDesktopWindowSmoke(t *testing.T) {
 	// Exercise the fallback for files and the native result path for folders.
 	// Neither route should display an unattended OS dialog in this smoke test.
 	folderAttempt := 0
-	opts := desktopOptionsWithPicker(app, func(_ context.Context, directory bool) ([]string, error) {
+	var singleSaveAttempts int
+	opts := desktopOptionsWithPickers(app, windowsPickers{upload: func(_ context.Context, directory bool) ([]string, error) {
 		if !directory {
 			return nil, fmt.Errorf("simulate unavailable Windows picker")
 		}
@@ -193,7 +194,16 @@ func TestDesktopWindowSmoke(t *testing.T) {
 			return nil, nil // Cancel
 		}
 		return []string{folder}, nil
-	})
+	}, save: func(_ context.Context, suggested string) (string, error) {
+		if suggested != "" {
+			singleSaveAttempts++
+			if singleSaveAttempts == 2 {
+				return "", nil
+			}
+			return filepath.Join(dir, "renamed.txt"), nil
+		}
+		return dir, nil
+	}})
 	webviewProfile := filepath.Join(dir, "harbor-webview")
 	opts.Windows.WebviewUserDataPath = webviewProfile
 	// WebView2 can still be flushing the test profile after Wails returns.
@@ -379,6 +389,19 @@ func TestDesktopWindowSmoke(t *testing.T) {
   get('folder-cancel').click();
   if(get('dock-tabs').querySelectorAll('[role=tab]').length!==8)throw Error('Missing transfer tabs');
   get('objects').rows[1].click();
+  get('download').focus();get('download').click();
+  await until(()=>get('save-dialog').open&&!saveFolderPending,'Single download did not open review');
+  if(get('save-name').value!=='renamed.txt'||!get('save-name').readOnly||document.activeElement!==get('save-summary'))throw Error('No focused review of the native filename');
+  get('save-go').click();
+  await until(()=>!saveFolderPending,'Picker cancellation did not return');
+  if(get('save-name').value!=='renamed.txt'||document.activeElement!==get('save-go'))throw Error('Reopening Save As and cancelling lost focus or the destination');
+  get('save-dialog').dispatchEvent(new Event('cancel',{cancelable:true}));
+  if(document.activeElement!==get('download')||get('save-dialog').open)throw Error('Escape did not restore Download focus');
+  const removing=deleteConnection({Name:'Test',ID:fixture.ProfileID});
+  if(document.activeElement!==get('question-no')||get('question-yes').textContent!=='Delete connection'||get('question-no').textContent!=='Cancel')throw Error('Unsafe connection deletion prompt');
+  get('question-dialog').dispatchEvent(new Event('cancel',{cancelable:true}));
+  await removing;
+  if(get('question-dialog').open||(await api('transfers')).filter(t=>t.Direction==='download').length!==2)throw Error('Escape changed pending work');
   get('preview-tab').click();
   await until(()=>get('preview-view').querySelector('pre')?.textContent==='desktop-fixture-payload','Preview did not show file contents');
   get('open-object').click();
@@ -405,8 +428,8 @@ func TestDesktopWindowSmoke(t *testing.T) {
   await until(async()=>{await transfers();return !get('cancel-all-tasks').disabled},'Cancel All stayed disabled');
   get('cancel-all-tasks').click();
   await until(()=>get('question-dialog').open,'Cancel All did not open the shared review');
-  if(document.activeElement!==get('question-no'))throw Error('Cancel All did not focus the safe choice');
-  get('question-no').click();
+  if(document.activeElement!==get('question-no')||get('question-no').textContent!=='Keep transfers'||get('question-yes').textContent!=='Cancel transfers')throw Error('Cancel All did not focus the safe choice');
+  get('question-dialog').dispatchEvent(new Event('cancel',{cancelable:true}));
   await until(()=>!get('cancel-all-tasks').disabled,'Could not dismiss cancellation review');
   if((await findTask(cancelTask.ID)).Status!=='running')throw Error('Declining review interrupted the transfer');
   get('cancel-all-tasks').click();

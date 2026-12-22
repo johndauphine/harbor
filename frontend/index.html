@@ -213,7 +213,20 @@
       <div class="dialog-actions"><button id="bucket-cancel" type="button">Cancel</button><button id="bucket-confirm" type="submit" class="primary" disabled>Create bucket</button></div>
     </form>
   </dialog>
-  <dialog id="save-dialog" aria-labelledby="save-title"><form id="save-form"><div class="dialog-heading"><span class="eyebrow">DOWNLOAD</span><h2 id="save-title">Save download</h2><p>Choose a destination folder on this computer.</p></div><div class="dialog-fields"><div class="save-navigation"><button type="button" id="save-home">Home</button><button type="button" id="save-up">Up</button></div><div class="picker-path"><label>Folder<input id="save-path" required></label><button type="button" id="save-go">Open folder</button></div><div id="save-folders" aria-label="Folders"></div><p id="save-summary"></p><label id="save-name-label">Filename<input id="save-name" required></label><p id="save-error" role="alert"></p></div><div class="dialog-actions"><span id="save-progress" role="status"></span><button type="button" id="save-cancel">Cancel</button><button id="save-confirm" type="submit" class="primary">Save here</button></div></form></dialog>
+  <dialog id="save-dialog" aria-labelledby="save-title">
+    <form id="save-form">
+      <div class="dialog-heading"><span class="eyebrow">DOWNLOAD</span><h2 id="save-title">Save download</h2><p id="save-hint">Choose a destination folder on this computer.</p></div>
+      <div class="dialog-fields">
+        <div id="save-navigation" class="save-navigation"><button type="button" id="save-home">Home</button><button type="button" id="save-up">Up</button></div>
+        <div class="picker-path"><label>Folder<input id="save-path" required></label><button type="button" id="save-go">Open folder</button></div>
+        <div id="save-folders" aria-label="Folders"></div>
+        <p id="save-summary" tabindex="-1"></p>
+        <label id="save-name-label">Filename<input id="save-name" required></label>
+        <p id="save-error" role="alert"></p>
+      </div>
+      <div class="dialog-actions"><span id="save-progress" role="status"></span><button id="save-cancel" type="button">Cancel</button><button id="save-confirm" type="submit" class="primary">Save here</button></div>
+    </form>
+  </dialog>
   <dialog id="upload-dialog" aria-labelledby="upload-title" aria-describedby="upload-introduction">
     <form id="upload-form">
       <div class="dialog-heading upload-heading"><span class="eyebrow">OBJECT STORAGE</span><h2 id="upload-title">Upload</h2><p id="upload-introduction">Add files or folders, review your selection, then upload to this location.</p></div>
