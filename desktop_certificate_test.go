@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -98,6 +99,15 @@ func TestDesktopCertificateBrowse(t *testing.T) {
 	if _, err := a.TestConnection(profile.ID); err == nil || !strings.Contains(err.Error(), "contains no certificates") || calls.Load() != 0 {
 		t.Fatalf("bad certificate bypassed existing checks: %v", err)
 	}
+	// A file chosen while small may be replaced or enlarged later.
+	if err := os.Truncate(invalid, maxCAFileSize+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.TestConnection(profile.ID); !errors.Is(err, errCAFileSize) || calls.Load() != 0 {
+		t.Fatalf("oversize saved file: %v", err)
+	}
+	p.certificate = func() (string, error) { return invalid, nil }
+	call("{}", 400)
 	edited.CAFile = selected
 	if _, err := a.SaveProfile(edited, Secret{}); err != nil {
 		t.Fatal(err)
@@ -112,5 +122,19 @@ func TestDesktopCertificateBrowse(t *testing.T) {
 	p.serveCertificate(w, httptest.NewRequestWithContext(ctx, "POST", "/api/desktop-ca-pick", strings.NewReader("{}")))
 	if w.Body.Len() != 0 {
 		t.Fatal("late picker response outlived request")
+	}
+}
+
+func TestCABundleReadBudget(t *testing.T) {
+	data := make([]byte, maxCAFileSize+32)
+	if got, err := readCABundle(bytes.NewReader(data[:maxCAFileSize])); err != nil || len(got) != maxCAFileSize {
+		t.Fatalf("exact limit: %v", err)
+	}
+	source := bytes.NewReader(data)
+	if got, err := readCABundle(source); !errors.Is(err, errCAFileSize) || got != nil || source.Len() != 31 {
+		t.Fatalf("unbounded or truncated CA read: %v, %d left", err, source.Len())
+	}
+	if _, err := readCAFile(t.TempDir()); err == nil {
+		t.Fatal("accepted a directory")
 	}
 }

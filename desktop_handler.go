@@ -74,25 +74,31 @@ func (p *desktopDialogs) serveCertificate(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Windows picker unavailable. Enter the CA file path manually.", http.StatusServiceUnavailable)
 		return
 	}
-	if path != "" && !localCertificateFile(path) {
-		http.Error(w, "Choose a regular local certificate file without links.", http.StatusBadRequest)
-		return
+	if path != "" {
+		if err := localCertificateFile(path); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct{ Path string }{path})
 }
 
-func localCertificateFile(path string) bool {
+func localCertificateFile(path string) error {
+	invalid := errors.New("Choose a regular local certificate file without links.")
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !safeLocalName(filepath.Base(path)) {
-		return false
+		return invalid
 	}
 	root, err := checkedDownloadDirectory(filepath.Dir(path))
 	if err != nil {
-		return false
+		return invalid
 	}
 	defer root.Close()
 	info, err := root.Lstat(filepath.Base(path))
-	return err == nil && info.Mode().IsRegular() && !localLink(info)
+	if err != nil || localLink(info) {
+		return invalid
+	}
+	return checkCAFile(info)
 }
 
 func (p *desktopDialogs) serveUpload(w http.ResponseWriter, r *http.Request, app *App, chooser *uploadChooser) {

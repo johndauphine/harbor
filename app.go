@@ -553,7 +553,7 @@ func configuredS3Client(ctx context.Context, p Profile, raw string) (*s3.Client,
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if p.CAFile != "" {
-		pem, e := os.ReadFile(p.CAFile)
+		pem, e := readCAFile(p.CAFile)
 		if e != nil {
 			return nil, e
 		}
