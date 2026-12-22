@@ -14,6 +14,9 @@ import (
 // listener or browser session token is exposed by the desktop application.
 // Reuse the browser API's admission, cancellation, validation and size limits.
 func desktopHandler(app *App, picker *desktopDialogs) http.Handler {
+	if picker != nil {
+		app.initDesktopBatches()
+	}
 	const host = "wails.localhost"
 	const token = "private-desktop-transport"
 	api := workspaceHandler(app, host, token, picker)
@@ -27,6 +30,9 @@ func desktopHandler(app *App, picker *desktopDialogs) http.Handler {
 			return
 		}
 		request := r.Clone(r.Context())
+		if picker != nil && r.Method == http.MethodGet && r.URL.Path == "/" {
+			app.abandonOpenBatches()
+		}
 		request.Header.Set("Authorization", "Bearer "+token)
 
 		api.ServeHTTP(w, request)

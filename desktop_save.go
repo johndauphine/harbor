@@ -182,6 +182,9 @@ func (p *desktopDialogs) chooseSave(ctx context.Context, app *App, in desktopSav
 
 func (d *desktopSaveDraft) submit(ctx context.Context, app *App, index int, confirmation string) (SaveResult, error) {
 	in := &d.request
+	if err := requestBatch(ctx).check("download", in.ProfileID, in.Bucket, in.ConnectionIdentity); err != nil {
+		return SaveResult{}, err
+	}
 	item := &in.Items[index]
 	if item.queued || confirmation != "" && confirmation != item.confirmation {
 		return SaveResult{}, errors.New("Review this download again")
@@ -206,6 +209,7 @@ func (d *desktopSaveDraft) submit(ctx context.Context, app *App, index int, conf
 			return SaveResult{}, err
 		}
 		item.queued = true
+		app.noteFolder(ctx)
 		return SaveResult{Path: dest}, nil
 	}
 	if err := item.snapshot.check(root, item.name); err != nil {
@@ -220,7 +224,7 @@ func (d *desktopSaveDraft) submit(ctx context.Context, app *App, index int, conf
 		return SaveResult{}, err
 	}
 	guard := item.snapshot
-	job, err := app.QueueDownload(in.ProfileID, in.Bucket, item.Key, downloadTarget{
+	job, err := app.queueBatchDownload(requestBatch(ctx), in.ProfileID, in.Bucket, item.Key, downloadTarget{
 		Path: dest, Root: d.directory, Overwrite: guard.Exists, Review: &guard, ConnectionIdentity: in.ConnectionIdentity,
 	})
 	item.queued = err == nil

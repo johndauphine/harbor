@@ -335,6 +335,7 @@ func (a *App) restartTransfer(id string, stopped bool, attempt uint64) error {
 		a.mu.Unlock()
 		return err
 	}
+	a.retryBatchLocked(t, previous)
 	a.launchTransferLocked(t)
 	a.mu.Unlock()
 	return nil

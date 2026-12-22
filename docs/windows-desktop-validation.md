@@ -11,6 +11,12 @@ The results and limitations below describe the initial checks on
 The [October 17 investigation](windows-folder-upload-fix.md) records follow-up
 tests of native pickers, large files, AWS transfers, x64 startup, and signing timing.
 
+## Taskbar checks in development builds
+
+Run the opt-in `TestDesktopWindowSmoke` with `HARBOR_DESKTOP_TEST=1` and `HARBOR_TASKBAR_TEST=1` in an interactive Windows desktop session. The test waits for the real shell button, checks the last successful [Windows taskbar progress call](https://learn.microsoft.com/windows/win32/api/shobjidl_core/nn-shobjidl_core-itaskbarlist3) during overwrite review, transfer, stop, resume and cancellation, then verifies a clear indicator. While minimized, it posts a second button-created message to the test window to simulate shell recreation. It does not restart Explorer or inspect taskbar pixels.
+
+Harbor uses the same version-checked Wails window access as Explorer drops. If that integration or the shell is unavailable, the shared Tasks panel remains the source of transfer state. The browser and `--no-browser` modes have no taskbar integration. Window-local batch summaries are transient. Restored stopped work is visible without replaying earlier completions.
+
 ## Explorer drops in development builds
 
 Harbor accepts native file objects through the [WebView2 additional objects API](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/javascript/webview#postmessagewithadditionalobjects).

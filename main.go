@@ -155,6 +155,25 @@ func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.H
 		body := r.Body
 		stopBodyClose := context.AfterFunc(operationCtx, func() { _ = body.Close() })
 		defer stopBodyClose()
+		if picker != nil {
+			if token := r.Header.Get("X-Harbor-Batch"); token != "" {
+				switch r.URL.Path {
+				case "/api/upload", "/api/upload-local", "/api/upload-folder", "/api/download", "/api/desktop-save-item":
+					item, finish, err := a.batchItem(r, token)
+					if err != nil {
+						http.Error(w, err.Error(), http.StatusBadRequest)
+						return
+					}
+					reply := &batchReply{ResponseWriter: w}
+					defer func() { finish(reply.failed) }()
+					w = reply
+					r = item
+				default:
+					http.Error(w, "Invalid transfer batch command", http.StatusBadRequest)
+					return
+				}
+			}
+		}
 		if r.URL.Path == "/api/upload" {
 			r.Body = http.MaxBytesReader(w, r.Body, 5<<30)
 			profile, bucket, key := r.URL.Query().Get("profile"), r.URL.Query().Get("bucket"), r.URL.Query().Get("key")
@@ -163,6 +182,10 @@ func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.H
 				return
 			}
 			expected := r.URL.Query().Get("identity")
+			if err := requestBatch(r.Context()).check("upload", profile, bucket, expected); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
 			if expected == "" {
 				http.Error(w, "Connection identity required; refresh and review the destination", 400)
 				return
@@ -205,7 +228,7 @@ func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.H
 				return
 			}
 			a.recordTransferPhase("staging", stageStarted)
-			id, queueErr := a.queueTransferBound("upload", profile, bucket, key, path, identity)
+			id, queueErr := a.queueBatchTransfer(requestBatch(r.Context()), "upload", profile, bucket, key, path, identity)
 			if queueErr != nil {
 				os.Remove(path)
 				http.Error(w, queueErr.Error(), http.StatusServiceUnavailable)
@@ -219,6 +242,9 @@ func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.H
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		if picker != nil {
 			switch r.URL.Path {
+			case "/api/desktop-batch":
+				a.serveBatch(w, r)
+				return
 			case "/api/desktop-ca-pick":
 				picker.serveCertificate(w, r)
 				return
@@ -331,6 +357,9 @@ func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.H
 			}
 			chooser.release(in.Tickets)
 		case "/api/upload-local":
+			if err = requestBatch(r.Context()).check("upload", scope.ProfileID, scope.Bucket, scope.ConnectionIdentity); err != nil {
+				break
+			}
 			if in.Path != "" {
 				err = fmt.Errorf("Choose local files in the upload dialog")
 				break
@@ -348,7 +377,7 @@ func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.H
 			if in.Relative != "" {
 				value, err = a.queueTreeEntry(r.Context(), in.ProfileID, in.Bucket, in.Key, in.Path, in.Relative, in.Overwrite, in.ConnectionIdentity)
 			} else {
-				value, err = a.QueueDownloadTo(in.ProfileID, in.Bucket, in.Key, in.Path, in.Name, in.Overwrite, in.ConnectionIdentity)
+				value, err = a.queueDownloadTo(requestBatch(r.Context()), in.ProfileID, in.Bucket, in.Key, in.Path, in.Name, in.Overwrite, in.ConnectionIdentity)
 			}
 		case "/api/transfer-tuning":
 			value = a.TransferTuningStatus()

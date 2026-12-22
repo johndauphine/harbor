@@ -81,6 +81,7 @@ function fixtureAPI() {
  };
  fixture.confirm = text => { fixture.confirmations.push(text); return true; };
  fixture.fetch = async (url, options) => {
+  if(options.headers['X-Harbor-Batch'])(fixture.entries??=[]).push([url.split('?')[0],options.headers['X-Harbor-Batch']]);
   if (url.startsWith('/api/upload?')) {
    const query = new URL(url, 'http://localhost').searchParams;
    const request = {ProfileID:query.get('profile'),Bucket:query.get('bucket'),Key:query.get('key'),ConnectionIdentity:query.get('identity'),file:options.body};
@@ -102,7 +103,10 @@ function fixtureAPI() {
    (fixture.info ??= []).push(request);
    value = fixture.onInfo ? await fixture.onInfo(request) : {Rows:[[request.Kind,'example value']]};
   }
-  else if (route === 'desktop-save-pick') {
+  else if (route === 'desktop-batch') {
+   (fixture.batches??=[]).push(request);
+   value=fixture.onBatch?await fixture.onBatch(request):request.ID?'':'review-'+fixture.batches.length;
+  } else if (route === 'desktop-save-pick') {
    (fixture.savePicks??=[]).push(request);
    value=fixture.onSavePick?await fixture.onSavePick(request):{Unavailable:true};
   } else if(route==='desktop-save-item'){
@@ -135,7 +139,7 @@ function fixtureAPI() {
    value = {ID:'fixture-download',Path:request.Path+'/'+request.Name,NeedsOverwrite:!!fixture.existing&&!request.Overwrite};
   }
   else if(route==='create-folder'){(fixture.created??=[]).push(request);value=request.Prefix+request.Key+'/';}
-  else if (route === 'upload-folder') { (fixture.markers ??= []).push(request); value = null; }
+  else if (route === 'upload-folder') { if(fixture.onMarker)await fixture.onMarker(request);(fixture.markers ??= []).push(request); value = null; }
   else if (route === 'upload-local') { if(fixture.onUpload)await fixture.onUpload(request);fixture.uploads.push(request); value = 'fixture-upload'; }
 
   else if (route === 'retry' || route === 'cancel') {
@@ -577,15 +581,90 @@ test('native Stop batch retains unqueued entries and original review indices',as
  await vm.runInContext("saveDownload(['A','B','C'].map(Key=>({Key,ProfileID:profile,Bucket:bucket,ConnectionIdentity:listingContext.ConnectionIdentity})))",context);
  get('save-confirm').click();await settle();get('question-stop').click();await settle();
  assert.deepEqual(fixture.downloads.map(x=>x.Index),[0,1]);assert.match(get('save-summary').textContent,/2 files/);
+ assert.equal(fixture.batches[0].Count,3);
+ assert.deepEqual(fixture.batches[1],{ID:'review-1',Folders:0,Failed:0,Skipped:0,Stopped:true});
  fixture.onSaveItem=null;get('save-confirm').click();await settle();
  assert.deepEqual(fixture.downloads.map(x=>x.Index),[0,1,1,2]);assert.equal(get('save-dialog').open,false);
+ assert.equal(fixture.batches[2].Count,2);
+ assert.deepEqual(fixture.entries.map(x=>x[1]),['review-1','review-1','review-3','review-3']);
+});
+test('desktop batch stays open during overwrite review and records Skip and preparation failures',async()=>{
+ const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
+ fixture.onSavePick=()=>({ID:'tree',Path:'C:\\dest'});
+ fixture.onSaveItem=r=>{
+  if(r.Index===1)return {NeedsOverwrite:true,Path:'B',Confirmation:'review'};
+  if(r.Index===2)throw Error('changed destination');
+  return {ID:'ok'};
+ };
+ await vm.runInContext("saveDownload(['A','B','C'].map(Key=>({Key,ProfileID:profile,Bucket:bucket,ConnectionIdentity:listingContext.ConnectionIdentity})))",context);
+ get('save-confirm').click();await settle();
+ assert.equal(fixture.batches.length,1,'no end while the question is open');
+ get('question-no').click();await settle();
+ assert.deepEqual(fixture.batches[1],{ID:'review-1',Folders:0,Failed:1,Skipped:1,Stopped:false});
+ assert.ok(get('save-dialog').open);
+ assert.equal(fixture.entries.length,3);
+ assert.ok(fixture.entries.every(([url,token])=>url==='/api/desktop-save-item'&&token==='review-1'));
+});
+test('a failed batch start leaves the upload draft intact, and a failed finish never resubmits it',async()=>{
+ const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
+ get('upload').click();await settle();
+ vm.runInContext("addUploadFiles([emptyUploadFolder('Tree/Empty'),{file:{name:'a.txt',size:1},path:'Tree/a.txt',ticket:'grant'}])",context);
+ fixture.onBatch=()=>{throw Error('stale connection')};
+ await get('upload-form').onsubmit({preventDefault(){}});
+ assert.equal(get('upload-rows').children.length,2);
+ assert.equal(fixture.entries,undefined);assert.match(get('upload-error').textContent,/stale connection/);
+ fixture.onBatch=request=>{if(request.ID)throw Error('disconnected');return 'second'};
+ await get('upload-form').onsubmit({preventDefault(){}});
+ assert.equal(fixture.uploads.length,1);
+ assert.deepEqual(fixture.entries.map(r=>r[1]),['second','second','second']);
+ assert.deepEqual(fixture.batches[2],{ID:'second',Folders:1,Failed:0,Skipped:0,Stopped:false});
+ assert.equal(get('upload-dialog').open,false);assert.match(get('message').textContent,/Check Tasks/);
+ assert.deepEqual(fixture.batches[3],fixture.batches[2]);
+ fixture.onBatch=null;
+ await vm.runInContext("transfers();",context);
+ assert.doesNotMatch(get('message').textContent,/Check Tasks/);
+ assert.deepEqual(fixture.batches.at(-1),fixture.batches[2]);
+ const total=fixture.batches.length;
+ await vm.runInContext("transfers();",context);
+ assert.equal(fixture.batches.length,total);assert.equal(fixture.entries.length,3);
+});
+test('a dropped first batch close retries the same summary without repeating a download',async()=>{
+ const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
+ fixture.onSavePick=()=>({ID:'native',Path:'C:\\dest',Name:'A'});
+ fixture.onBatch=r=>{if(!r.ID)return 'token';if(fixture.batches.length===2)throw Error('offline');return ''};
+ await vm.runInContext("saveDownload([{Key:'A',ProfileID:profile,Bucket:bucket,ConnectionIdentity:listingContext.ConnectionIdentity}])",context);
+ await get('save-form').onsubmit({preventDefault(){}});
+ assert.equal(fixture.batches.length,3);assert.deepEqual(fixture.batches[1],fixture.batches[2]);
+ assert.equal(fixture.downloads.length,1);assert.equal(get('save-dialog').open,false);
+ assert.doesNotMatch(get('message').textContent,/Check Tasks/);
+});
+test('Stop during a marker request preserves unqueued children and counts a finished empty folder once',async()=>{
+ for(const empty of [false,true]){
+  const {document,fixture,context}=await modelFixture(true),get=id=>document.getElementById(id);
+  get('upload').click();await settle();
+  vm.runInContext(empty?"addUploadFiles([emptyUploadFolder('Tree')])":"addUploadFiles([{file:{name:'a.txt',size:1},path:'Tree/a.txt',ticket:'only'}])",context);
+  let release;fixture.onMarker=()=>new Promise(resolve=>release=resolve);
+  const pending=get('upload-form').onsubmit({preventDefault(){}});await settle();
+  get('upload-cancel').click();release();await pending;
+  assert.equal(fixture.markers.length,1);assert.equal(fixture.uploads.length,0);
+  assert.equal(fixture.batches[1].Folders,Number(empty));assert.equal(fixture.batches[1].Stopped,true);
+  assert.equal(get('upload-rows').children.length,Number(!empty));
+  assert.equal(get('upload-dialog').open,!empty);
+  if(!empty){
+   assert.doesNotMatch(get('message').textContent,/completed/i);
+   assert.match(get('upload-error').textContent,/Stopped adding/);
+   assert.equal(vm.runInContext("selectedKeys.has('report.txt')",context),true);
+  }
+ }
 });
 test('Save folder buttons navigate without submitting; Save here queues the chosen folder (DOM activation model)', async () => {
  const {document, fixture} = await modelFixture(); await exerciseSave(document, fixture, assert.ok);
+ assert.equal(fixture.batches,undefined);assert.equal(fixture.entries,undefined);
 });
 
 test('Upload file and folder buttons wait for explicit Upload (DOM activation model)', async () => {
  const {document, fixture} = await modelFixture(); await exerciseUpload(document, fixture, assert.ok);
+ assert.equal(fixture.batches,undefined);assert.equal(fixture.entries,undefined);
 });
 
 function findChromium() {

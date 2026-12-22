@@ -164,6 +164,17 @@ func copyDownload(ctx context.Context, source io.Reader, destination string, ove
 
 // QueueDownloadTo confirms the destination before starting any transfer.
 func (a *App) QueueDownloadTo(profile, bucket, key, directory, name string, overwrite bool, expected ...string) (SaveResult, error) {
+	return a.queueDownloadTo(nil, profile, bucket, key, directory, name, overwrite, expected...)
+}
+
+func (a *App) queueDownloadTo(batch *transferBatch, profile, bucket, key, directory, name string, overwrite bool, expected ...string) (SaveResult, error) {
+	identity := ""
+	if len(expected) > 0 {
+		identity = expected[0]
+	}
+	if err := batch.check("download", profile, bucket, identity); err != nil {
+		return SaveResult{}, err
+	}
 	if !validSaveName(name) || !filepath.IsAbs(directory) {
 		return SaveResult{}, errors.New("Choose a folder and enter a filename without slashes")
 	}
@@ -185,11 +196,7 @@ func (a *App) QueueDownloadTo(profile, bucket, key, directory, name string, over
 	} else if !os.IsNotExist(err) {
 		return SaveResult{}, err
 	}
-	identity := ""
-	if len(expected) > 0 {
-		identity = expected[0]
-	}
-	id, err := a.QueueDownload(profile, bucket, key, downloadTarget{Path: destination, Overwrite: overwrite, ConnectionIdentity: identity})
+	id, err := a.queueBatchDownload(batch, profile, bucket, key, downloadTarget{Path: destination, Overwrite: overwrite, ConnectionIdentity: identity})
 	return SaveResult{ID: id, Path: destination}, err
 }
 
@@ -304,7 +311,7 @@ func (a *App) queueLocalSource(ctx context.Context, profile, bucket, key, path s
 		return "", errors.New("Could not stage upload; check file access and the 5 GiB limit")
 	}
 	a.recordTransferPhase("staging", stageStarted)
-	transferID, err := a.queueTransferBound("upload", profile, bucket, key, stagedPath, identity)
+	transferID, err := a.queueBatchTransfer(requestBatch(ctx), "upload", profile, bucket, key, stagedPath, identity)
 	if err != nil {
 		os.Remove(stagedPath)
 		return "", err

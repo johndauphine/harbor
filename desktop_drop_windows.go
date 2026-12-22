@@ -19,7 +19,7 @@ import (
 // Intercept only Harbor's additional-object messages before that conversion.
 // This adapter is deliberately limited to the audited versions and field
 // types. On upgrades the ordinary Windows pickers remain available.
-func installWindowDrops(ctx context.Context, drops *desktopDrops) {
+func installWindowHooks(ctx context.Context, drops *desktopDrops, bar *taskbarButton) {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
 		return
@@ -65,8 +65,13 @@ func installWindowDrops(ctx context.Context, drops *desktopDrops) {
 	}
 	view := (*edge.Chromium)(chrome.UnsafePointer())
 	ui.Invoke(func() {
+		if ui.InvokeRequired() {
+			return
+		}
+		// Wails queues WindowShow on this same thread after the hooks.
+		bar.attach(harborWindow(), ui.Invoke)
 		previous := view.MessageWithAdditionalObjectsCallback
-		if ui.InvokeRequired() || previous == nil || !view.HasCapability(edge.GetAdditionalObjects) {
+		if previous == nil || !view.HasCapability(edge.GetAdditionalObjects) {
 			return
 		}
 		view.MessageWithAdditionalObjectsCallback = func(message string, sender *edge.ICoreWebView2, args *edge.ICoreWebView2WebMessageReceivedEventArgs) {
