@@ -16,6 +16,15 @@ func showInExplorer(t Transfer) error {
 	return revealSavedFile(t, selectExplorerItem)
 }
 
+func safeExplorerParts(parts []string) bool {
+	for _, part := range parts {
+		if !safeLocalName(part) || strings.Contains(part, ".{") && strings.HasSuffix(part, "}") {
+			return false
+		}
+	}
+	return true
+}
+
 // Hold each path component without delete sharing until the Shell accepts
 // the selection. Check reparse points before opening the next component.
 // Explorer controls its own window and may display it asynchronously.
@@ -37,10 +46,8 @@ func revealSavedFile(t Transfer, selectItem func(string) error) error {
 		return errRevealChanged
 	}
 	parts := strings.Split(path[len(dir):], "\\")
-	for _, part := range parts {
-		if !safeLocalName(part) || strings.Contains(part, ".{") && strings.HasSuffix(part, "}") {
-			return errRevealChanged
-		}
+	if !safeExplorerParts(parts) {
+		return errRevealChanged
 	}
 	var parent historyFileID
 	for i := 0; i <= len(parts); i++ {
@@ -89,8 +96,18 @@ func revealSavedFile(t Transfer, selectItem func(string) error) error {
 			return errRevealChanged
 		}
 		canonical, ok := strings.CutPrefix(windows.UTF16ToString(buf[:n]), "\\\\?\\")
-		if !ok || !strings.EqualFold(canonical, path) {
+		if !ok || !strings.EqualFold(filepath.VolumeName(canonical), volume) || !filepath.IsAbs(canonical) {
 			return errRevealChanged
+		}
+		// A user profile or a parent folder can have an 8.3 alias. Accept
+		// only its Windows expansion and check the expanded components too.
+		if !strings.EqualFold(canonical, path) {
+			n, err := windows.GetLongPathName(ptr, &buf[0], uint32(len(buf)))
+			if err != nil || n == 0 || n >= uint32(len(buf)) ||
+				!strings.EqualFold(windows.UTF16ToString(buf[:n]), canonical) ||
+				!safeExplorerParts(strings.Split(canonical[len(volume)+1:], "\\")) {
+				return errRevealChanged
+			}
 		}
 		return selectItem(canonical)
 	}

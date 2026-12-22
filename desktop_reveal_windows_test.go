@@ -9,17 +9,42 @@ import (
 	"strings"
 	"testing"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
+
+func sameTestDownload(selected, expected string) bool {
+	file, err := os.Stat(selected)
+	if err != nil {
+		return false
+	}
+	want, err := os.Stat(expected)
+	return err == nil && os.SameFile(file, want)
+}
 
 func TestExplorerNormalizesCaseWithoutOpening(t *testing.T) {
 	_, task := savedHistoryFixture(t)
 	path := task.SavedPath
 	dir := filepath.Dir(path)
-	for name, variant := range map[string]string{
+	variants := map[string]string{
 		"drive":    strings.ToLower(path[:1]) + path[1:],
 		"parent":   filepath.Join(filepath.Dir(dir), "saved", filepath.Base(path)),
 		"filename": filepath.Join(dir, strings.ToUpper(filepath.Base(path))),
-	} {
+	}
+	// Runner and user profiles can use the short form of a parent
+	// directory even when the saved filename itself uses the long form.
+	buf := make([]uint16, 32768)
+	ptr, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := windows.GetShortPathName(ptr, &buf[0], uint32(len(buf)))
+	if err == nil && n > 0 && n < uint32(len(buf)) {
+		if short := windows.UTF16ToString(buf[:n]); !strings.EqualFold(short, dir) {
+			variants["short-parent"] = filepath.Join(short, filepath.Base(path))
+		}
+	}
+	for name, variant := range variants {
 		t.Run(name, func(t *testing.T) {
 			if _, err := os.Stat(variant); os.IsNotExist(err) {
 				t.Skip("alternate case is a separate name in this directory")
@@ -57,7 +82,7 @@ func TestExplorerChecksDestination(t *testing.T) {
 	dir, name := filepath.Split(path)
 	parent := filepath.Clean(dir)
 	if err := revealSavedFile(task, func(selected string) error {
-		if !strings.EqualFold(selected, path) {
+		if !sameTestDownload(selected, path) {
 			t.Errorf("selected %q", selected)
 		}
 		if os.Rename(path, path+".moved") == nil {
