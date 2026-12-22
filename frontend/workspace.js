@@ -641,7 +641,9 @@ workspaceUI = (() => {
     const row=e.target.closest('.transfer-row');
     if(!row){taskKeys.clear();paintTasks();}
     else if(!taskKeys.has(row.dataset.id))chooseTask(row,{});
+    const target=row&&taskKeys.size===1&&latest.find(t=>t.ID===row.dataset.id);
     showPopup(e,row||$('tasks-tab'),[
+      ...(canRevealDownload(target)?[['Show in Explorer','',()=>revealDownload(target.ID),false,'folder'],null]:[]),
       taskCommand('Start selected','start',canStartTask),
       taskCommand('Stop selected','stop',canStopTask),
       taskCommand('Retry selected','retry',t=>['failed','cancelled'].includes(t.Status)),

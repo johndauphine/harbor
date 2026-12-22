@@ -242,6 +242,9 @@ func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.H
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		if picker != nil {
 			switch r.URL.Path {
+			case "/api/desktop-reveal":
+				picker.serveReveal(w, r, a)
+				return
 			case "/api/desktop-notifications":
 				if picker.notifications == nil {
 					http.Error(w, "Windows notifications unavailable", http.StatusServiceUnavailable)
@@ -394,7 +397,13 @@ func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.H
 				value = a.TransferTuningStatus()
 			}
 		case "/api/transfers":
-			value = a.Transfers()
+			list := a.Transfers()
+			if picker != nil && picker.reveal != nil {
+				for i := range list {
+					list[i].CanReveal = list[i].canReveal()
+				}
+			}
+			value = list
 		case "/api/cancel":
 			err = a.CancelTransfer(in.ID)
 		case "/api/retry":

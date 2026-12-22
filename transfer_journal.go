@@ -23,6 +23,7 @@ type transferRecord struct {
 	Transfer
 	Attempt        uint64
 	Destination    *downloadTarget
+	SavedIdentity  *savedDownload `json:",omitempty"`
 	MultipartID    string
 	MultipartScope string
 	PartialPath    string
@@ -56,7 +57,7 @@ func (a *App) persistTransferLocked(t *Transfer) error {
 	if !a.journalEnabled {
 		return nil
 	}
-	raw, err := json.Marshal(transferRecord{Transfer: *t, Attempt: t.attempt, Destination: t.destination, MultipartID: t.multipartID, MultipartScope: t.multipartScope, PartialPath: t.partialPath, Checkpoint: t.checkpoint, UserCancelled: t.userCancelled})
+	raw, err := json.Marshal(transferRecord{Transfer: *t, Attempt: t.attempt, Destination: t.destination, SavedIdentity: t.saved, MultipartID: t.multipartID, MultipartScope: t.multipartScope, PartialPath: t.partialPath, Checkpoint: t.checkpoint, UserCancelled: t.userCancelled})
 	if err != nil {
 		return err
 	}
@@ -125,6 +126,8 @@ func (a *App) recoverTransfers(db *sql.DB) error {
 			return fmt.Errorf("Invalid transfer journal: %w", err)
 		}
 		t := r.Transfer
+		t.CanReveal = false // Derived only for the private desktop response.
+		t.saved = r.SavedIdentity
 		t.attempt, t.destination, t.multipartID, t.multipartScope, t.partialPath = r.Attempt, r.Destination, r.MultipartID, r.MultipartScope, r.PartialPath
 		t.checkpoint = r.Checkpoint
 		t.userCancelled = r.UserCancelled

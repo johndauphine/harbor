@@ -534,6 +534,10 @@ th[aria-sort=descending] button::after { content:'↓';color:var(--blue); }
 .transfer-row[data-status=completed] .transfer-status { color:var(--success-text); }
 .transfer-row[data-status=failed] .transfer-status,.transfer-error { color:var(--danger); }
 .transfer-notice { color:var(--success-text); }
+#transfer-panel .transfer-notice button {
+  margin-left:8px;min-height:23px;padding:2px 8px;white-space:nowrap;
+  color:var(--blue);text-decoration:underline;
+}
 .transfer-save-error,.transfer-row:is([data-status=failed],[data-status=cancelled]) .transfer-notice {
   padding:4px 6px;
   color:var(--warning-text);

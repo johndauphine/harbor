@@ -982,6 +982,18 @@ function initNotificationSettings(){
 }
 
 let transferPoll=0;
+function canRevealDownload(t){
+ return desktopShell&&t?.CanReveal===true&&t.Direction==='download'&&t.Status==='completed'&&!t.OpenCopy&&!!t.SavedPath&&!t.SaveError;
+}
+async function revealDownload(id){
+ const entry=transferRows.get(id);
+ if(!entry?.reveal||entry.revealing)return;
+ entry.revealing=true;
+ try{
+  await api('desktop-reveal',{ID:id});
+  message('Requested selection in Windows Explorer.');
+ }finally{entry.revealing=false}
+}
 async function transfers(fromNotification=false){
  // Notification navigation needs state sampled after the click. An older
  // in-flight poll must not overwrite those rows or steal back the filter.
@@ -1036,9 +1048,18 @@ async function transfers(fromNotification=false){
    const resumeAction=t.Status==='stopped'?'Start':['failed','cancelled'].includes(t.Status)?'Retry':'';
    const resumeTip=resumeAction?(t.Resumable?resumeAction+' resumes verified completed parts.':resumeAction+' restarts this transfer from the beginning.'):'';
    const noticeText=[saved,t.SaveError?'Save failed: '+t.SaveError:'',t.CleanupError||'',resumeTip,Number(t.ResumedBytes)>0?'Reused '+formatBytes(t.ResumedBytes)+' of verified progress':''].filter(Boolean).join(' — ');
-   if(entry.notice.textContent!==noticeText)entry.notice.textContent=noticeText;
+   const reveal=canRevealDownload(t);
+   if(entry.noticeText!==noticeText||entry.reveal!==reveal){
+    entry.noticeText=noticeText;entry.reveal=reveal;
+    entry.notice.textContent=noticeText;
+    if(reveal){
+     const show=button('Show in Explorer',()=>revealDownload(t.ID));
+     show.setAttribute('aria-label','Show in Explorer · '+t.SavedPath);
+     entry.notice.append(show);
+    }
+   }
    entry.notice.className='transfer-notice'+(t.SaveError||t.CleanupError?' transfer-save-error':'');
-   entry.notice.hidden=!entry.notice.textContent;
+   entry.notice.hidden=!noticeText;
    if(entry.statusValue!==t.Status){
     entry.controls.replaceChildren();
     if(['running','queued','stopping'].includes(t.Status)){const cancel=button('Cancel',()=>api('cancel',{ID:t.ID}));cancel.setAttribute('aria-label','Cancel '+direction.toLowerCase()+' of '+t.Key);entry.controls.append(cancel)}

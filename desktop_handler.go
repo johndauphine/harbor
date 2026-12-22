@@ -15,6 +15,9 @@ import (
 // Reuse the browser API's admission, cancellation, validation and size limits.
 func desktopHandler(app *App, picker *desktopDialogs) http.Handler {
 	if picker != nil {
+		app.mu.Lock()
+		app.desktopHistory = picker.reveal != nil
+		app.mu.Unlock()
 		app.initDesktopBatches()
 	}
 	const host = "wails.localhost"
@@ -43,6 +46,7 @@ func desktopHandler(app *App, picker *desktopDialogs) http.Handler {
 // the same chooser as the web fallback. Never hold a profile or chooser lock
 // while waiting for the user to close the dialog.
 type desktopDialogs struct {
+	reveal        func(Transfer) error
 	notifications *desktopNotifications
 	mu            sync.Mutex
 	drops         desktopDrops

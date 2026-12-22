@@ -80,6 +80,8 @@ func (a *App) SaveDownload(ctx context.Context, id, directory, name string, over
 			if saveErr != nil {
 				t.SaveError = saveErr.Error()
 			} else if !result.NeedsOverwrite {
+				// A manual copy from the legacy cache is a different file.
+				t.saved = nil
 				t.SaveError = ""
 				t.SavedPath = result.Path
 				t.SavedAt = time.Now()

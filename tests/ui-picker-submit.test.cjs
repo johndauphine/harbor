@@ -103,6 +103,10 @@ function fixtureAPI() {
    (fixture.info ??= []).push(request);
    value = fixture.onInfo ? await fixture.onInfo(request) : {Rows:[[request.Kind,'example value']]};
   }
+  else if(route==='desktop-reveal'){
+   (fixture.reveals??=[]).push(request);
+   value=await fixture.onReveal(request);
+  }
   else if(route==='desktop-notifications'){
    (fixture.notificationRequests??=[]).push(request);
    value=await fixture.onNotifications(request);
@@ -263,6 +267,34 @@ async function modelFixture(native=false) {
  recordSubmissions(document, fixture); await selectFixture(document);
  return {document, fixture, context};
 }
+
+test('Show in Explorer sends only a completed desktop download ID and survives polling',async()=>{
+ for(const desktop of [false,true]){
+  const {document,fixture,context}=await modelFixture(desktop);
+  const saved={ID:'file',Key:'source.txt',Bucket:'other',Direction:'download',Status:'completed',SavedPath:'/renamed.txt',CanReveal:true};
+  fixture.tasks=[saved,...[{OpenCopy:true},{CanReveal:false},{SaveError:'failed'},{Direction:'upload'},{Status:'cancelled'},{Status:'running'}].map((m,i)=>({...saved,...m,ID:'no-'+i}))];
+  await context.transfers();
+  const entries=vm.runInContext('[...transferRows.values()]',context);
+  const buttons=entries.flatMap(entry=>entry.notice.children);
+  assert.equal(buttons.length,desktop?1:0);
+  if(!desktop)continue;
+  const show=buttons[0];
+  assert.match(show.attributes['aria-label'],/Show in Explorer.*renamed/);
+  let finish;
+  fixture.onReveal=()=>new Promise(resolve=>finish=resolve);
+  show.click();show.click();
+  await context.transfers();
+  assert.equal(entries[0].notice.children[0],show);
+  assert.deepEqual(fixture.reveals,[{ID:'file'}]);
+  finish(true);await settle();
+  assert.match(document.getElementById('message').textContent,/Requested selection/);
+  saved.CanReveal=false;await context.transfers();
+  assert.equal(entries[0].notice.children.length,0);
+  show.click();await settle();
+  assert.equal(fixture.reveals.length,1);
+  assert.equal(fixture.opens,undefined);
+ }
+});
 
 test('desktop duplicate labels survive reordered profiles and identify the account before deletion',async()=>{
  const {document,fixture,context}=await modelFixture(true);

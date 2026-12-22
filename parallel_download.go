@@ -222,7 +222,7 @@ func (a *App) parallelDownload(ctx context.Context, c *s3.Client, t Transfer, in
 			if err != nil {
 				return true, err
 			}
-			verified, err = verifyPublishedDownload(ctx, root, published, cp)
+			verified, err = t.verifyPublishedDownload(ctx, root, published, cp)
 			release()
 			if err != nil {
 				return true, err
@@ -453,6 +453,7 @@ func (a *App) parallelDownload(ctx context.Context, c *s3.Client, t Transfer, in
 	if e := file.Sync(); e != nil {
 		return true, e
 	}
+	t.identifyDownload(file)
 	if e := file.Close(); e != nil {
 		return true, e
 	}
@@ -488,7 +489,7 @@ func (a *App) verifyRetainedDownload(ctx context.Context, file *os.File, cp *tra
 	}
 	return ctx.Err()
 }
-func verifyPublishedDownload(ctx context.Context, root *os.Root, path string, c *transferCheckpoint) (bool, error) {
+func (t Transfer) verifyPublishedDownload(ctx context.Context, root *os.Root, path string, c *transferCheckpoint) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -515,6 +516,8 @@ func verifyPublishedDownload(ctx context.Context, root *os.Root, path string, c 
 			return false, nil
 		}
 	}
+	t.identifyDownload(file)
+	t.identifyDestination(root, path, path)
 	return true, ctx.Err()
 }
 
@@ -533,6 +536,7 @@ func (a *App) finishCheckpointedTransfer(t Transfer, size int64) error {
 	current.checkpoint, current.partialPath, current.Resumable = nil, "", false
 	current.multipartID, current.multipartScope = "", ""
 	if current.destination != nil {
+		current.saved = t.saved
 		current.SavedPath, current.SavedAt, current.SaveError = current.destination.Path, time.Now(), ""
 	}
 	if err := a.persistTransferLocked(current); err != nil {
