@@ -577,6 +577,10 @@ function findChromium() {
 async function exerciseWorkspace(document, fixture, check) {
  const get = id => document.getElementById(id);
  const command = id => document.querySelector('#menubar [data-command="' + id + '"]');
+ check(document.querySelector('.app-header b')?.innerText==='Harbor' && get('account-switch').contains(get('workspace-name')), 'Browser retains its separate connection shortcut');
+ get('account-switch').click();
+ check(get('accounts-menu').open && document.activeElement===get('accounts-menu').querySelector('summary'), 'Browser shortcut opens and focuses Accounts');
+ get('accounts-menu').open=false;
  check(get('transfer-panel').open, 'The Tasks panel is initially open');
  check(get('objects').rows[0].cells[3].textContent === 'TXT', 'File type follows the displayed name');
  check(!get('quick-accounts').offsetHeight && get('buckets').offsetHeight, 'Connected account shows buckets');

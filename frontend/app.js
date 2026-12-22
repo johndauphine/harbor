@@ -1,4 +1,5 @@
 var workspaceUI, bucketRequest = 0;
+const desktopShell=typeof window!=='undefined'&&!!window.runtime;
 let activeKey = null, rangeAnchor = null;
 let selectionRevision=0,folderScan=null;
 const uploadSelections=new Map();
@@ -22,10 +23,29 @@ function clearBucket(){
  $('path').value='';$('object-search').value='';
  closePathSuggestions();renderBreadcrumbs();clearListing();
 }
+function connectionName(owner){
+ if(!desktopShell)return owner.Name;
+ // Duplicate display names are allowed, even at the same endpoint.
+ const matches=connectionProfiles.filter(p=>p.Name===owner.Name);
+ return matches.length>1?(matches.indexOf(owner)+1)+' of '+matches.length+' · '+owner.Name:owner.Name;
+}
+function connectionDescription(owner){
+ return (owner.Endpoint||'Amazon S3')+' · '+(owner.Region||'Default region');
+}
+function labelConnection(control,owner){
+ control.title=connectionName(owner);
+ if(!desktopShell){control.textContent=control.title;return}
+ const label=document.createElement('span'),detail=document.createElement('small');
+ label.textContent=control.title;
+ detail.textContent=connectionDescription(owner);
+ label.append(detail);control.replaceChildren(label);
+ control.title+=' · '+detail.textContent;
+}
 function updateWorkspace(){
  const owner=connectionProfiles?.find(p=>p.ID===profile),name=$('workspace-name'),description=$('workspace-description');
- if(name)name.textContent=owner?.Name||'Storage workspace';
- if(description)description.textContent=owner?(owner.Endpoint||'Amazon S3')+' · '+(owner.Region||'Default region'):'Choose a connection to browse your buckets';
+ if(name)name.textContent=owner?connectionName(owner):desktopShell?'':'Storage workspace';
+ if(description)description.textContent=owner?connectionDescription(owner):'Choose a connection to browse your buckets';
+ if(desktopShell&&description)description.title=description.textContent;
  for(const id of ['upload','new-folder','refresh','go','path','object-search','find-objects','clear-search','up'])$(id).disabled=!bucket||(id==='up'&&!prefix);
  $('test').disabled=!profile;$('new-bucket').disabled=!profile;
  workspaceUI?.update();
@@ -65,8 +85,8 @@ async function profiles(isCurrent=()=>true){
  if(!profile){clearListing();message(list.length?'Choose a connection to browse your storage.':'Add your first connection to start browsing S3 storage.');}
  $('profiles').replaceChildren(...list.map(p=>{
  const row=document.createElement('div');row.className='connection-row';
- const select=document.createElement('button');select.textContent=p.Name;select.title=p.Name;select.setAttribute('aria-pressed',String(profile===p.ID));select.dataset.profile=p.ID;select.className='connection-select';select.onclick=action(()=>selectConnection(p));if(profile===p.ID)select.classList.add('active');
- const menu=document.createElement('details');menu.className='connection-menu';const toggle=document.createElement('summary');toggle.textContent='⋯';toggle.setAttribute('aria-label','Actions for '+p.Name);toggle.title='Actions for '+p.Name;
+ const select=document.createElement('button');labelConnection(select,p);select.setAttribute('aria-pressed',String(profile===p.ID));select.dataset.profile=p.ID;select.className='connection-select';select.onclick=action(()=>selectConnection(p));if(profile===p.ID)select.classList.add('active');
+ const menu=document.createElement('details');menu.className='connection-menu';const toggle=document.createElement('summary');toggle.textContent='⋯';toggle.title='Actions for '+select.title;toggle.setAttribute('aria-label',toggle.title);
  const choices=document.createElement('div');choices.className='connection-choices';
  choices.append(button('Edit',()=>{menu.open=false;editConnection(p)}));choices.append(button('Delete',async()=>{menu.open=false;await deleteConnection(p)}));menu.append(toggle);menu.append(choices);row.append(select);row.append(menu);return row;
  }));
@@ -204,7 +224,6 @@ $('add').onclick=()=>editConnection();$('close').onclick=closeConnection;$('conn
 };$('refresh').onclick=action(()=>browse(false,{resetSelection:true}));$('go').onclick=action(openTypedPath);$('up').onclick=action(goUp);$('test').onclick=action(async()=>{if(!profile)throw Error('Choose a connection first');message(await api('test',{ProfileID:profile}))});$('more').onclick=action(()=>browse(true));action(profiles)();
 
 let uploading=false,uploadTarget=null,uploadItems=[],uploadStop=false,uploadCollecting=false,uploadGeneration=0;
-const desktopShell=typeof window!=='undefined'&&!!window.runtime;
 function localChild(directory,name){const sep=directory.includes('\\')?'\\':'/';return directory.replace(/[\\/]$/,'')+sep+name}
 function renderUpload(){
  const busy=uploading||uploadCollecting;

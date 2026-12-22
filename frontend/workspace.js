@@ -71,21 +71,39 @@ workspaceUI = (() => {
       current.querySelector('summary').focus();
     }
   });
-  $('account-switch').onclick = () => {
-    const accounts = $('accounts-menu');
-    closeMenus(accounts);
-    accounts.open = true;
-    accounts.querySelector('summary').focus();
-  };
+  const accounts = $('accounts-menu');
+  const switcher = accounts.querySelector('summary');
+  if (desktopShell) {
+    // The Windows title bar already identifies Harbor. Reuse the existing
+    // Accounts disclosure so the name and menu share a single focus target.
+    document.body.classList.add('desktop-workspace');
+    switcher.append(...$('account-switch').children);
+    switcher.setAttribute('aria-describedby', 'workspace-description');
+    $('menubar').append($('workspace-description'));
+    document.querySelector('.app-header').remove();
+  } else {
+    $('account-switch').onclick = () => {
+      closeMenus(accounts);
+      accounts.open = true;
+      switcher.focus();
+    };
+  }
   function accountsChanged() {
     $('quick-accounts').replaceChildren(...connectionProfiles.map(p => {
-      const item = button(p.Name, () => selectConnection(p));
-      item.title = p.Name;
+      const item = button('', () => {
+        if (desktopShell) switcher.focus();
+        return selectConnection(p);
+      });
+      labelConnection(item,p);
       item.prepend(icon('bucket'));
       return item;
     }));
   }
   function update() {
+    if (desktopShell) {
+      const name = $('workspace-name').textContent;
+      switcher.title = name ? name+' · '+$('workspace-description').textContent : 'Choose a connection';
+    }
     $('bucket-pane').hidden = !profile;
     $('account-start').hidden = !!profile;
     $('remove-bucket').disabled = !bucket || deleting;

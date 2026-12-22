@@ -2,6 +2,8 @@
 
 This guide describes development builds after v1.1.0. Harbor’s local browser and Windows editions share the file list, command handlers, transfer review and Go transfer engine. Local navigation uses the filesystem on the computer running Harbor. Windows supplies the upload, download and certificate pickers, window controls and placement. Operating system permission requests remain under system control.
 
+In Windows Desktop the title bar identifies Harbor. Open **Accounts** beside the current connection name to switch. The menu shows the full name, endpoint and region even when the window is narrow. Duplicate names are numbered in saved order. The numbers can change when a connection is renamed or removed. Press **Esc** to return focus to Accounts. The browser keeps its separate Harbor header and connection shortcut.
+
 ## Working with the file list
 
 | Action | Result |

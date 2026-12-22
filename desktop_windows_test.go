@@ -136,6 +136,10 @@ func TestDesktopWindowSmoke(t *testing.T) {
 	var largeSource string
 	storage := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		if r.Method == "GET" && r.URL.Path == "/" {
+			fmt.Fprint(w, "<ListAllMyBucketsResult><Buckets><Bucket><Name>bucket</Name></Bucket></Buckets></ListAllMyBucketsResult>")
+			return
+		}
 		if r.Method == "GET" && (strings.HasSuffix(r.URL.Path, "/cancel-sample.txt") ||
 			strings.HasSuffix(r.URL.Path, "/stop-sample.txt") && stopRequests.Add(1) == 1) {
 			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
@@ -252,8 +256,13 @@ func TestDesktopWindowSmoke(t *testing.T) {
 		opened.Store(true)
 		return nil
 	}
-	profile, err := app.SaveProfile(Profile{Name: "Desktop fixture", Region: "us-east-1", Endpoint: storage.URL, PathStyle: true, CAFile: ca}, Secret{AccessKey: "fixture", SecretKey: "fixture"})
+	connection := Profile{Name: strings.Repeat("Desktop fixture ", 8) + "東京", Region: "us-east-1", Endpoint: storage.URL, PathStyle: true, CAFile: ca}
+	credentials := Secret{AccessKey: "fixture", SecretKey: "fixture"}
+	profile, err := app.SaveProfile(connection, credentials)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.SaveProfile(connection, credentials); err != nil {
 		t.Fatal(err)
 	}
 	fixtureJSON, _ := json.Marshal(map[string]any{"ProfileID": profile.ID, "ConnectionIdentity": profile.Identity, "Path": dir, "Large": large})
@@ -295,6 +304,9 @@ func TestDesktopWindowSmoke(t *testing.T) {
 		return dir, nil
 	}})
 	webviewProfile := filepath.Join(dir, "harbor-webview")
+	if opts.Title != "Harbor" {
+		t.Fatal("missing desktop title")
+	}
 	opts.Windows.WebviewUserDataPath = webviewProfile
 	// WebView2 can still be flushing the test profile after Wails returns.
 	// Let its processes release their handles before t.TempDir cleans up.
@@ -382,7 +394,7 @@ func TestDesktopWindowSmoke(t *testing.T) {
  let result='ok';
  try {
   const profiles=await api('profiles');
-  if(!Array.isArray(profiles)||profiles.length!==1)throw Error('Unexpected profiles');
+  if(!Array.isArray(profiles)||profiles.length!==2)throw Error('Unexpected profiles');
   const initial=await api('transfers');
   if(!Array.isArray(initial)||initial.length)throw Error('Unexpected transfers');
   if(!document.getElementById('add')||getComputedStyle(document.body).fontFamily==='Times New Roman')throw Error('Frontend assets missing');
@@ -398,8 +410,6 @@ func TestDesktopWindowSmoke(t *testing.T) {
    }
    throw Error('Transfer timed out');
   };
-  profile=fixture.ProfileID;bucket='bucket';prefix='';
-  updateWorkspace();
   const get=id=>document.getElementById(id);
   const until=async(test,problem)=>{
    for(let i=0;i<120;i++){
@@ -408,6 +418,35 @@ func TestDesktopWindowSmoke(t *testing.T) {
    }
    throw Error(problem+' '+get('message').textContent);
   };
+  const accounts=get('accounts-menu'),switcher=accounts.querySelector('summary');
+  const name=get('workspace-name'),info=get('workspace-description');
+  if(document.querySelector('.app-header,#account-switch')||!switcher.contains(name)||
+     switcher.getAttribute('aria-describedby')!==info.id||name.textContent)throw Error('Expected one desktop Accounts control');
+  await until(()=>get('quick-accounts').children.length===2,'Missing quick connections');
+  get('quick-accounts').lastElementChild.click();
+  await until(()=>get('buckets').children.length,'Quick connection did not load');
+  if(document.activeElement!==switcher||!name.textContent.startsWith('2 of 2')||
+     !info.textContent.includes(profiles[1].Endpoint)||!info.textContent.includes(profiles[1].Region))throw Error('Wrong initial account or focus');
+  for(const theme of ['dark','light']){
+   get('appearance').value=theme;get('appearance').dispatchEvent(new Event('change'));
+   switcher.click();
+   const buttons=accounts.querySelectorAll('.connection-select');
+   if(document.documentElement.dataset.theme!==theme||!accounts.open||buttons[1].getAttribute('aria-pressed')!=='true'||
+      buttons[0].title===buttons[1].title||!buttons[1].innerText.includes(profiles[1].Name)||
+      !switcher.title.includes(profiles[1].Name)||!buttons[1].innerText.includes(info.textContent)||
+      get('menubar').scrollWidth>get('menubar').clientWidth||buttons[1].scrollWidth>buttons[1].clientWidth)
+    throw Error('Long duplicate account layout in '+theme);
+   buttons[1].focus();
+   buttons[1].dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+   if(accounts.open||document.activeElement!==switcher)throw Error('Accounts Escape lost focus');
+  }
+  switcher.click();
+  get('profiles').querySelector('.connection-select').click();
+  if(profile!==fixture.ProfileID||accounts.open||document.activeElement!==switcher||!name.textContent.startsWith('1 of 2'))
+   throw Error('Wrong duplicate selected');
+  await until(()=>get('buckets').children.length,'Switched connection did not load');
+  bucket='bucket';prefix='';
+  updateWorkspace();
   // Check the actual pinned Windows adapter. A page-created File with
   // the name of a real fixture file cannot authorize reading that file.
   await browse();

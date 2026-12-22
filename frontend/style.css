@@ -304,6 +304,19 @@ summary::-webkit-details-marker { display:none; }
 }
 .menu { left:0;top:100%;width:220px;max-width:95vw;max-height:65dvh;overflow:auto; }
 #accounts-menu .menu { width:275px; }
+/* Windows uses the title bar for branding. Span the two automatic header
+   rows so the workspace and resizable dock keep their original grid tracks. */
+.desktop-workspace #menubar { grid-row:1 / span 2; }
+.desktop-workspace #accounts-menu>summary { display:flex;align-items:center;gap:5px; }
+.desktop-workspace #workspace-name { max-width:min(25vw,360px);font-weight:600; }
+.desktop-workspace #workspace-name:empty { display:none; }
+.desktop-workspace #workspace-description { flex:1;min-width:0;text-align:right;padding-inline:8px; }
+.desktop-workspace #accounts-menu .menu { width:370px; }
+.desktop-workspace :is(#profiles,#quick-accounts) button>span { min-width:0; }
+.desktop-workspace :is(#profiles,#quick-accounts) small { display:block;font-size:12px;font-weight:400;color:var(--muted); }
+@media (720px < width <= 860px) {
+  .desktop-workspace #menubar>details:nth-last-of-type(-n+3) .menu { left:auto;right:0; }
+}
 #menubar .menu button,.workspace .connection-row button,#account-start button {
   width:100%;
   justify-content:flex-start;
