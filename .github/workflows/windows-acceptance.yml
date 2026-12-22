@@ -5,14 +5,17 @@ on:
     branches: [codex/windows-acceptance]
     paths:
       - .github/workflows/windows-acceptance.yml
+      - scripts/windows-*.ps1
+      - desktop_package_windows_test.go
   workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   desktop:
     runs-on: windows-11-arm
-    timeout-minutes: 5
+    timeout-minutes: 40
     steps:
       - name: Check native architecture and desktop session
         shell: pwsh
@@ -35,3 +38,16 @@ jobs:
           if ($desktop -ne 0) { [void][DesktopProbe]::CloseDesktop($desktop) }
           Write-Host "OS $arch, session $session, interactive $interactive, Explorer shell $($shell -ne 0), monitors $([DesktopProbe]::GetSystemMetrics(80))"
           if ($arch -ne 'Arm64') { throw 'Expected a native ARM64 runner' }
+          if (!$interactive -or $shell -eq 0) { throw 'Interactive Windows and Explorer are required' }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify extracted desktop on loopback MinIO
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+        run: ./scripts/windows-acceptance.ps1 -Automate

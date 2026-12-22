@@ -1,0 +1,235 @@
+# Driven only by TestPackagedWindowsRoundTrip on a dedicated interactive desktop.
+# Windows PowerShell supplies the .NET Framework UI Automation client.
+param([int]$TestProcess, [string]$Folder, [string]$Bucket)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+$ui = [System.Windows.Automation.AutomationElement]
+$scope = [System.Windows.Automation.TreeScope]::Descendants
+$all = [System.Windows.Automation.Condition]::TrueCondition
+$app = Get-Process -Id $TestProcess
+if ($app.Path -ine $env:HARBOR_ACCEPTANCE_EXE -or !(Test-Path -LiteralPath "$Folder\Picked\Picked 96.bin")) {
+    throw 'Not the isolated desktop fixture'
+}
+
+function Wait-Harbor([string]$step, [scriptblock]$condition, [int]$seconds=30) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($seconds)
+    do {
+        if ($app.HasExited) { throw "Harbor exited during $step" }
+        try {
+            $value = & $condition
+            if ($value) { return $value }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {}
+        Start-Sleep -Milliseconds 300
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Timed out during $step"
+}
+
+function Find-TestControl([string]$id) {
+    $c = New-Object System.Windows.Automation.PropertyCondition($ui::AutomationIdProperty,$id)
+    $win.FindFirst($scope,$c)
+}
+
+function Find-TestName([string]$name) {
+    foreach ($el in $win.FindAll($scope,$all)) {
+        if ($el.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $el.Current.Name -like $name) {
+            return $el
+        }
+    }
+}
+
+function Invoke-HarborButton($el) {
+    if (!$el -or !$el.Current.IsEnabled) { throw 'Disabled or missing control' }
+    foreach ($kind in 'Invoke','Toggle','ExpandCollapse') {
+        $pattern = $el.GetSupportedPatterns() | Where-Object ProgrammaticName -eq "$($kind)PatternIdentifiers.Pattern"
+        if ($pattern) {
+            $action = $el.GetCurrentPattern($pattern)
+            if ($kind -eq 'Invoke') { $action.Invoke() }
+            if ($kind -eq 'Toggle') { $action.Toggle() }
+            if ($kind -eq 'ExpandCollapse') { $action.Expand() }
+            return
+        }
+    }
+    throw "Cannot activate $($el.Current.AutomationId)"
+}
+
+function Open-HarborCommand([string]$caption, [string]$command) {
+    Invoke-HarborButton (Find-TestName $caption)
+    Invoke-HarborButton (Wait-Harbor $command { Find-TestControl $command })
+}
+
+function Get-FixtureDialog {
+    $c = New-Object System.Windows.Automation.PropertyCondition($ui::ProcessIdProperty,[int]$app.Id)
+    foreach ($parent in @($ui::RootElement,$win)) {
+        foreach ($el in $parent.FindAll([System.Windows.Automation.TreeScope]::Children,$c)) {
+            if ($el.Current.ClassName -eq '#32770') { return $el }
+        }
+    }
+}
+
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class FixtureWindow {
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr w, uint m, IntPtr key, string value, uint flags, uint ms, out IntPtr result);
+ [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr key, IntPtr v);
+ [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr w, out int pid);
+}
+"@
+function Set-TestDialog([string]$value){
+ $dialog=Wait-Harbor 'native picker' { Get-FixtureDialog }
+ Start-Sleep -Milliseconds 600
+ $items=$dialog.FindAll($scope,$all)
+ $field=$items | Where-Object { $_.Current.ClassName -eq 'Edit' -and $_.Current.AutomationId -in '1148','1152' }|Select-Object -First 1
+ $button=$items | Where-Object { $_.Current.ClassName -eq 'Button' -and $_.Current.AutomationId -eq '1' }|Select-Object -First 1
+ if(!$field -or !$button){throw 'Cannot identify picker controls'}
+ $edit=[intptr]$field.Current.NativeWindowHandle
+ $ok=[intptr]$button.Current.NativeWindowHandle
+ foreach ($w in @($edit,$ok)) {
+   $owner=0
+   [void][FixtureWindow]::GetWindowThreadProcessId($w,[ref]$owner)
+   if ($owner -ne $app.Id) {throw 'Not the test picker'}
+ }
+ $result=[intptr]::Zero
+ if (![FixtureWindow]::SendMessageTimeout($edit,12,[intptr]::Zero,$value,2,3000,[ref]$result) -or !$result){throw 'Could not enter fixture path'}
+ Start-Sleep -Milliseconds 250
+ if (![FixtureWindow]::PostMessage($ok,245,[intptr]::Zero,[intptr]::Zero)){throw 'Could not accept selection'}
+ [void](Wait-Harbor 'close picker' { !(Get-FixtureDialog) })
+}
+
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class FixtureDrag {
+ [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr v);
+ [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+ [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x,int y,int cx,int cy,uint flags);
+ [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w,int how);
+ [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+ [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(long xy);
+ [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr child,int flag);
+ [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
+ public static bool Hit(int x,int y,IntPtr expected) {
+    return GetAncestor(WindowFromPoint(((long)y << 32) | (uint)x),2)==expected;
+ }
+}
+"@
+function Invoke-FixtureDrag($view){
+ $sourceWin=[IntPtr]$view.HWND
+ $targetWin=$app.MainWindowHandle
+ if($view.Document.Folder.Self.Path -ine $source -or $view.Document.Folder.Items().Count -ne 2){throw 'Unexpected source folder'}
+ $prev=[FixtureDrag]::SetThreadDpiAwarenessContext([intptr](-4))
+ try {
+  $w=[FixtureDrag]::GetSystemMetrics(0)
+  $h=[FixtureDrag]::GetSystemMetrics(1)
+  [void][FixtureDrag]::ShowWindow($targetWin,9)
+  [void][FixtureDrag]::SetWindowPos($targetWin,[intptr]::Zero,[math]::Max(0,$w-1900),0,[math]::Min(1900,$w),[math]::Min(1220,$h-48),64)
+  [void][FixtureDrag]::ShowWindow($sourceWin,9)
+  [void][FixtureDrag]::SetWindowPos($sourceWin,[intptr](-1),0,0,[math]::Min(1050,[int]($w*0.57)),[math]::Min(900,$h-48),64)
+  Start-Sleep -Milliseconds 800
+  $items=$view.Document.Folder.Items()
+  $view.Document.SelectItem($items.Item(0),29)
+  $view.Document.SelectItem($items.Item(1),1)
+  Start-Sleep -Milliseconds 300
+  $exp=$ui::FromHandle($sourceWin)
+  $node=$exp.FindAll($scope,$all)|Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.ListItem' -and $_.Current.Name -eq 'Dropped' }|Select-Object -First 1
+  $from=$node.Current.BoundingRectangle
+  $target=(Find-TestControl 'upload').Current.BoundingRectangle
+  $area=(Find-TestControl 'RootWebArea').Current.BoundingRectangle
+  $sx=[int]$from.Left+42
+  $sy=[int]($from.Top+$from.Height/2)
+  $tx=[int]([math]::Min($area.Right,$w)-105)
+  $ty=[int]($target.Top-58)
+  [void](Wait-Harbor 'drag endpoints' { [FixtureDrag]::Hit($sx,$sy,$sourceWin) -and [FixtureDrag]::Hit($tx,$ty,$targetWin) })
+  if ($view.Document.SelectedItems().Count -ne 2 -or $view.Document.Folder.Self.Path -ine $source -or !$node -or $ty -lt 150 -or
+    ![FixtureDrag]::Hit($sx,$sy,$sourceWin) -or ![FixtureDrag]::Hit($tx,$ty,$targetWin)){throw "Test windows unavailable $sx $sy to $tx $ty"}
+  if(![FixtureDrag]::SetCursorPos($sx,$sy)){throw 'Interactive desktop unavailable'}
+  Start-Sleep -Milliseconds 150
+  if ($view.Document.Folder.Self.Path -ine $source -or ![FixtureDrag]::Hit($sx,$sy,$sourceWin)){throw 'Lost Explorer source'}
+  [FixtureDrag]::mouse_event(2,0,0,0,[uintptr]::Zero)
+  try{
+    Start-Sleep -Milliseconds 150
+    for ($i=1;$i -le 48;$i++) {
+      [void][FixtureDrag]::SetCursorPos([int]($sx+($tx-$sx)*$i/48),[int]($sy+($ty-$sy)*$i/48))
+      Start-Sleep -Milliseconds 20
+    }
+    Start-Sleep -Milliseconds 600
+  } finally {[FixtureDrag]::mouse_event(4,0,0,0,[uintptr]::Zero)}
+ } finally { [void][FixtureDrag]::SetWindowPos($sourceWin,[intptr](-2),0,0,0,0,19)
+  [void][FixtureDrag]::SetThreadDpiAwarenessContext($prev) }
+}
+
+function Wait-EmptyQueue {
+    [void](Wait-Harbor 'all reviewed transfers' {
+        if (!(Find-TestName 'Failed (0)')) { throw 'A task failed or Tasks is unavailable' }
+        (Find-TestName 'Running (0)') -and (Find-TestName 'Queued (0)')
+    } 150)
+}
+
+function Confirm-Review([string]$group,[int]$entries) {
+    [void](Wait-Harbor "$group upload review" {
+        (Find-TestName "Remove $group/Nested/large.bin") -and (Find-TestName "Remove $group 96.bin") -and
+        (Find-TestName "Remove $group/Empty")
+    })
+    $buttons = @((Find-TestControl 'upload-dialog').FindAll($scope,$all) | Where-Object {
+        $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and
+        $_.Current.Name -like 'Remove *' -and $_.Current.Name -ne 'Remove all'
+    })
+    if ($buttons.Count -ne $entries) { throw "Unexpected $group draft count $($buttons.Count)" }
+    Invoke-HarborButton (Find-TestControl 'upload-confirm')
+    [void](Wait-Harbor 'queue files' { !(Find-TestControl 'upload-dialog') } 120)
+    Wait-EmptyQueue
+    Write-Host "Reviewed and completed $group batch"
+}
+
+$handle = Wait-Harbor 'window' { $app.Refresh(); $app.MainWindowHandle.ToInt64() }
+$win = $ui::FromHandle([intptr]$handle)
+Invoke-HarborButton (Wait-Harbor 'fixture account' { Find-TestName 'Harbor ZIP fixture*' })
+Invoke-HarborButton (Wait-Harbor 'fixture bucket' { Find-TestName $Bucket })
+[void](Wait-Harbor 'connected' { (Find-TestControl 'upload').Current.IsEnabled })
+Open-HarborCommand 'Files' 'upload-files'
+Set-TestDialog ('"'+$Folder+'\Picked\Picked 96.bin" "'+$Folder+'\Picked\Second.txt"')
+[void](Wait-Harbor 'multiple files' { Find-TestName 'Remove Second.txt' })
+Invoke-HarborButton (Find-TestControl 'upload-add-folder')
+Set-TestDialog "$Folder\Picked\Picked"
+Confirm-Review 'Picked' 5
+
+$shell = New-Object -ComObject Shell.Application
+$source = Join-Path $Folder 'Dropped'
+$prior = @($shell.Windows() | ForEach-Object { $_.HWND })
+$shell.Explore($source)
+$view = Wait-Harbor 'fixture Explorer window' {
+    foreach ($candidate in @($shell.Windows())) {
+        if ($candidate.Document.Folder.Self.Path -ieq $source -and $prior -notcontains $candidate.HWND) {
+            return $candidate
+        }
+    }
+}
+try {
+    Invoke-FixtureDrag $view
+    Confirm-Review 'Dropped' 4
+} finally {
+    if ($view.Document.Folder.Self.Path -ieq $source) { $view.Quit() }
+}
+Open-HarborCommand 'Buckets' 'download-bucket'
+Set-TestDialog "$Folder\Save"
+$field = Wait-Harbor 'save review' { Find-TestControl 'save-path' }
+$chosen = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+if ($chosen -ine "$Folder\Save") { throw 'Unexpected download location' }
+Invoke-HarborButton (Find-TestControl 'save-confirm')
+[void](Wait-Harbor 'downloads submitted' { !(Find-TestControl 'save-dialog') } 60)
+Wait-EmptyQueue
+Open-HarborCommand 'View' 'task-history'
+$show = Wait-Harbor 'saved Unicode item' { Find-TestName 'Show in Explorer*Picked*Nested*#2.txt' }
+Invoke-HarborButton $show
+$expected = Get-ChildItem -LiteralPath "$Folder\Save\Picked\Nested" -Filter '*.txt'
+$selected = Wait-Harbor 'Explorer selection' {
+    foreach ($candidate in @($shell.Windows())) {
+        if ($candidate.Document.Folder.Self.Path -ieq $expected.DirectoryName -and
+            $candidate.Document.SelectedItems().Count -eq 1 -and
+            $candidate.Document.SelectedItems().Item(0).Path -ieq $expected.FullName) { return $candidate }
+    }
+}
+if ($prior -notcontains $selected.HWND -and $selected.Document.Folder.Self.Path -ieq $expected.DirectoryName) { $selected.Quit() }
+Write-Host 'Confirmed exact Unicode selection in Explorer'
+if (!$app.CloseMainWindow()) { throw 'Could not close test window' }
