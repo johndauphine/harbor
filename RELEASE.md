@@ -1,6 +1,6 @@
 # Building and distributing Harbor
 
-[Harbor v1.1.0](https://github.com/johndauphine/harbor/releases/tag/v1.1.0) ships four browser archives and two stable Windows desktop ZIPs. All six are unsigned.
+[Harbor v1.2.0](https://github.com/johndauphine/harbor/releases/tag/v1.2.0) ships four browser archives and two stable Windows desktop ZIPs. All six are unsigned.
 
 The CI workflow produces **unsigned development artifacts** for the browser edition. It does not create tags, publish GitHub releases, sign executables, or submit software for notarization. A public release remains a separate, deliberate step after the checks pass.
 
@@ -44,11 +44,11 @@ Each archive contains only the executable, `README.txt`, `UPGRADE.md`, `build-in
 
 ### Windows desktop packages
 
-Build the Windows desktop edition separately with [Wails](README.md#windows-desktop-development). The browser packaging script does not create desktop ZIPs. For v1.1.0, the ARM64 and x64 packages are `harbor-v1.1.0-desktop-windows-arm64.zip` and `harbor-v1.1.0-desktop-windows-amd64.zip`.
+Build the Windows desktop edition separately with [Wails](README.md#windows-desktop-development). The browser packaging script does not create desktop ZIPs. For v1.2.0, the ARM64 and x64 packages are `harbor-v1.2.0-desktop-windows-arm64.zip` and `harbor-v1.2.0-desktop-windows-amd64.zip`.
 
 Use the same clean source revision and release version for both editions.
 
-1. In the release copy of `wails.json`, set `info.productVersion` to the numeric version, such as `1.1.0` for `v1.1.0`, and replace the development comment in `info.comments` with `Harbor for Windows`. In `build/windows/info.json`, include both fixed and string values for the Windows file and product versions.
+1. In the release copy of `wails.json`, set `info.productVersion` to the numeric version, such as `1.2.0` for `v1.2.0`, and replace the development comment in `info.comments` with `Harbor for Windows`. In `build/windows/info.json`, include both fixed and string values for the Windows file and product versions.
 2. For each desktop build, pass the flags from `release_ldflags` in [the packaging script](scripts/package_release.py) to Wails via `-ldflags`. They set `main.version`, `main.releaseRevision`, and `main.releaseModified` for `--version`.
 3. Check the executable's `--version` output and Windows file properties against `build-info.json`. Package `harbor-desktop.exe` with the same five supporting files listed above and include the WebView2 Runtime requirement in `README.txt`.
 
@@ -90,14 +90,18 @@ Use `python scripts/check_archive.py dist\harbor-v0.1.0-rc.1-windows-amd64.zip` 
 
 ## Candidate platform scope
 
-| Archive | Intended platform | Current evidence and remaining scope |
+Harbor v1.2.0 uses [revision `f7663e333a82`](https://github.com/johndauphine/harbor/commit/f7663e333a82e6766d603cbd271b77066818c0cc). The [source CI run](https://github.com/johndauphine/harbor/actions/runs/51171927037) tested development builds. The [supplemental packaging run](https://github.com/johndauphine/harbor/actions/runs/51177004530) produced matching Mac, Linux and x64 Windows archives. Its extra Windows Server Explorer check timed out. Windows ARM64 checks ran on a Windows 11 26H1 device. All four browser archives passed checksum, extraction, version, isolated page load and shutdown checks on their target architectures.
+
+| Archive | Intended platform | v1.2.0 checks and limits |
 | --- | --- | --- |
-| `darwin-arm64.tar.gz` | Apple Silicon macOS | Local Safari/Chrome application checks; native archive extraction/startup checks must pass for each candidate. |
-| `windows-arm64.zip` | Windows 11 ARM64, browser | The v1.1.0 browser archive passed native startup, page-load, and shutdown checks. Repeat for each candidate. |
-| `windows-amd64.zip` | Windows 11 x64, browser | Hosted CI runs native backend tests and Chrome/Edge regressions with mocked storage. Verify the final archive separately. |
-| `desktop-windows-arm64.zip` | Windows 11 ARM64, desktop | Native testing covered window placement, file dialogs, and transfers against local MinIO. |
-| `desktop-windows-amd64.zip` | Windows 11 x64, desktop | The v1.1.0 executable passed a version check under x64 emulation on Windows ARM64. Real-storage desktop workflows on native x64 remain unverified. |
-| `linux-amd64.tar.gz` | Linux x64 desktop | Native hosted backend, mocked-browser and archive startup tests; interactive desktop and real Secret Service integration remain unverified. |
+| `darwin-arm64.tar.gz` | Apple silicon macOS | Native archive check. The frontend suite ran with Chrome 159.0.8154.59 on macOS 26.7.3. The binary is unsigned and unnotarized. |
+| `windows-arm64.zip` | Windows 11 ARM64, browser | On Windows 11 26H1 a backed-up disposable v1.1.0 store reopened with its original vault entry. The browser server passed credential edits, upload, cancellation, retry, SHA-256 readback and deletion checks with loopback MinIO. The separate frontend suite used native Node with x64 Chrome Headless Shell 159.0.8154.112 under emulation. |
+| `windows-amd64.zip` | Windows 11 x64, browser | Native archive and Chrome 159.0.8154.59 checks on Windows Server 2025 x64. |
+| `desktop-windows-arm64.zip` | Windows 11 ARM64, desktop | Native pickers and a separate Explorer drag each included 96 MiB and 731 MiB files. The MinIO round trip verified seven hashes, six directory markers, 14 completed tasks and the exact Unicode selection in Explorer. |
+| `desktop-windows-amd64.zip` | Windows 11 x64, desktop | The x64 ZIP passed the same full round trip under x64 emulation on Windows 11 ARM64. On [native Windows Server 2025 x64](https://github.com/johndauphine/harbor/actions/runs/51177004530/job/158061328626), file properties, version and `--no-browser` passed. The picker test reached eight completed tasks, then timed out waiting for Explorer selection. A full run of this ZIP on native Windows 11 x64 remains unverified. |
+| `linux-amd64.tar.gz` | Linux x64 desktop | Native archive check and Chrome 159.0.8154.58 frontend suite on Linux x64 (kernel 7.0). Interactive desktop and Secret Service integration remain unverified. |
+
+All 143 frontend tests passed on each platform using disposable fixtures with simulated storage. Windows tests requiring symlink privileges were skipped where the OS denied access. Both desktop packages passed their `--no-browser` checks. Keep [development ZIP results](docs/windows-desktop-validation.md) separate from the checks on published bytes.
 
 Intel macOS and Linux ARM64 executables are not included. Linux x64 packages require an unlocked Secret Service login keyring, user D-Bus session and system CA certificates. `xdg-open` is optional when using `--no-browser`. Full interactive Linux desktop/keyring coverage is not yet established. No minimum macOS version or Windows version below Windows 11 has been established. Report x64 emulation on Windows ARM64 separately from tests on native x64 hardware. State these limits alongside each candidate.
 

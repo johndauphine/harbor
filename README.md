@@ -2,26 +2,30 @@
 
 Harbor is a standalone Go application for browsing S3 buckets, searching by prefix, and transferring files in the background. It saves connection profiles, keeps credentials in your operating system's vault, and supports progress tracking, cancellation, and retry for uploads and downloads.
 
-[Harbor v1.1.0](https://github.com/johndauphine/harbor/releases/tag/v1.1.0) includes the **stable Windows desktop edition** for ARM64 and x64. The browser edition runs on Windows ARM64 and x64, Apple silicon Macs, and Linux x64. Both editions use the same workspace. The browser edition serves it on loopback only.
+[Harbor v1.2.0](https://github.com/johndauphine/harbor/releases/tag/v1.2.0) includes the **stable Windows desktop edition** for ARM64 and x64. The browser edition runs on Windows ARM64 and x64, Apple silicon Macs, and Linux x64. Both editions use the same workspace. The browser edition serves it on loopback only.
 
 All downloads are unsigned. The Mac executable is not notarized. Keep backups and verify behavior with disposable files before using important data. Harbor has not been assessed for regulated federal use.
 
-## Windows desktop edition
+## Downloads
 
-Choose the ZIP for your Windows 11 PC. The desktop edition requires the Microsoft Edge WebView2 Runtime.
-
-| Processor | Harbor v1.1.0 download |
-| --- | --- |
-| ARM64 | [Windows desktop for ARM64](https://github.com/johndauphine/harbor/releases/download/v1.1.0/harbor-v1.1.0-desktop-windows-arm64.zip) |
-| Intel or AMD x64 | [Windows desktop for x64](https://github.com/johndauphine/harbor/releases/download/v1.1.0/harbor-v1.1.0-desktop-windows-amd64.zip) |
+| Platform | Browser edition | Windows desktop edition |
+| --- | --- | --- |
+| Windows 11 ARM64 | [Browser ZIP](https://github.com/johndauphine/harbor/releases/download/v1.2.0/harbor-v1.2.0-windows-arm64.zip) | [Desktop ZIP](https://github.com/johndauphine/harbor/releases/download/v1.2.0/harbor-v1.2.0-desktop-windows-arm64.zip) |
+| Windows 11 Intel or AMD x64 | [Browser ZIP](https://github.com/johndauphine/harbor/releases/download/v1.2.0/harbor-v1.2.0-windows-amd64.zip) | [Desktop ZIP](https://github.com/johndauphine/harbor/releases/download/v1.2.0/harbor-v1.2.0-desktop-windows-amd64.zip) |
+| Apple silicon Mac | [Browser tar.gz](https://github.com/johndauphine/harbor/releases/download/v1.2.0/harbor-v1.2.0-darwin-arm64.tar.gz) | — |
+| Linux x64 | [Browser tar.gz](https://github.com/johndauphine/harbor/releases/download/v1.2.0/harbor-v1.2.0-linux-amd64.tar.gz) | — |
 
 If you're upgrading, [finish pending transfers and back up your settings](UPGRADE.md) first. The two editions share the default settings database. Close one before opening the other with the same database.
 
-Verify the ZIP against [SHA256SUMS](https://github.com/johndauphine/harbor/releases/download/v1.1.0/SHA256SUMS), extract it into a new folder, and open `harbor-desktop.exe`. See [platform checks](RELEASE.md#candidate-platform-scope) for details on native ARM64 testing and x64 emulation.
+Verify the archive against [SHA256SUMS](https://github.com/johndauphine/harbor/releases/download/v1.2.0/SHA256SUMS), extract it into a new folder and follow `README.txt`. See [platform checks](RELEASE.md#candidate-platform-scope) for native testing, emulation and remaining limitations.
+
+## Windows desktop edition
+
+Install the Microsoft Edge WebView2 Runtime if needed, then open `harbor-desktop.exe` from the extracted desktop ZIP.
 
 Harbor opens in its own window with standard Windows controls. On first launch it fits the window to the usable desktop. Closing Harbor normally saves the position, size, and maximized state in the selected settings database. On the next launch Harbor adjusts the saved bounds to keep the title bar within reach. A minimized window reopens at its normal size.
 
-**Development builds** include the [upload review, folder transfers, Open and Tasks controls](docs/basic-transfer-workspace.md) described below. The published v1.1.0 desktop ZIPs predate the new workspace controls. To switch editions with stopped transfers, use matching development builds. Finish or cancel recoverable work before switching to an older release.
+Both v1.2.0 editions support [folder transfers, upload review, Open and Tasks controls](docs/basic-transfer-workspace.md). To continue stopped work in the other edition, close Harbor and reopen the same database with the matching version. Finish or cancel recoverable transfers before switching to an older release.
 
 ## Linux x64 support
 
@@ -51,9 +55,9 @@ Settings default to `~/.harbor/profiles.db`; `--db /chosen/path/profiles.db` sel
 
 ### Validation and troubleshooting
 
-A Linux x64 development archive passed checksum verification, extraction, version checks, isolated startup, embedded-page loading, and shutdown in an emulated Linux x64 container. CI is configured to run native Linux regression, browser-form, large-transfer, vulnerability, and archive-startup checks. Full interactive Linux desktop behavior, automatic browser opening, and real Secret Service credential integration have not yet been verified.
+The v1.2.0 Linux archive passed checksum verification, extraction, version checks, isolated startup, embedded-page loading and shutdown on a native Linux x64 runner. Full interactive Linux desktop behavior, automatic browser opening, and real Secret Service credential integration have not yet been verified.
 
-If credential saving fails, check that Harbor runs in your logged-in desktop session and that the Secret Service login keyring is available and unlocked. If automatic browser opening fails, use the printed URL on the same machine. Archives are unsigned development builds until explicitly published as a release.
+If credential saving fails, check that Harbor runs in your logged-in desktop session and that the Secret Service login keyring is available and unlocked. If automatic browser opening fails, use the printed URL on the same machine.
 
 ## Development
 
@@ -69,7 +73,7 @@ go run github.com/wailsapp/wails/v2/cmd/wails@v2.15.0 build -platform windows/ar
 Use `windows/amd64` for x64. The build embeds JavaScript and CSS and skips npm
 and binding generation. NSIS and UPX are optional and unused. This command
 uses the development defaults in `wails.json`, including the placeholder Windows
-version `0.0.0`. The published v1.1.0 desktop executables report `1.1.0` in
+version `0.0.0`. The published v1.2.0 desktop executables report `1.2.0` in
 Windows file properties.
 
 The desktop window serves assets and the existing API through Wails' private
@@ -101,13 +105,14 @@ go test -tags desktop,production -run '^TestDesktopWindowSmoke$' -v -timeout 60s
 Remove-Item Env:HARBOR_DESKTOP_TEST
 ```
 
-Windows ARM64 testing covered window placement, file dialogs, and transfers
-against local MinIO. Tests of the x64 build under emulation covered native
-upload dialogs, local large-file transfers, and AWS upload and retry paths.
-Full large-file AWS completion over the hotspot and real-storage desktop
-transfers on native x64 hardware remain unverified. See the
-[initial Windows checks](docs/windows-desktop-validation.md) and
-[folder upload investigation](docs/windows-folder-upload-fix.md) for details.
+The [v1.2.0 release checks](RELEASE.md#candidate-platform-scope) cover the
+packaged Windows applications. The ARM64 desktop ZIP passed a full picker
+and Explorer round trip against disposable local MinIO. The x64 ZIP passed
+the same test under x64 emulation on Windows 11 ARM64. On native Windows
+Server 2025 x64 the picker test timed out at the final Explorer selection.
+See the [earlier Windows checks](docs/windows-desktop-validation.md) and
+[folder upload investigation](docs/windows-folder-upload-fix.md) for the
+development builds and limitations of the hotspot tests.
 
 ### Browser development
 
@@ -192,7 +197,7 @@ Mixed slow-link regressions use disposable local MinIO instances: `HARBOR_MINIO_
 
 The server binds only to 127.0.0.1 and requires a random session token for API requests, checks Host and Origin, and serves bundled assets with a restrictive content security policy. Storage endpoints require HTTPS with certificate validation, and redirects are rejected. Custom endpoints come only from the saved Harbor connection; ambient AWS endpoint overrides are ignored. Proxy and system trust configuration still require operator review. Credentials use macOS Keychain or Windows Credential Manager through go-keyring; SQLite stores connection metadata only. Credentials are not stored in SQLite.
 
-Assumptions: patched OS and browser, disk encryption, protected user account, and approved storage endpoints. FedRAMP High compliance, validated cryptography configuration, real storage integrations, and platform packaging are not verified.
+Harbor assumes a patched OS and browser, disk encryption, a protected user account and approved storage endpoints. The [release checks](RELEASE.md#candidate-platform-scope) cover specific platforms and storage configurations. FedRAMP High compliance and cryptographic configuration remain unverified.
 
 Independent implementation inspired by familiar S3 file-manager layouts. No code or assets copied from CS Browser, brows3, BucketDock, or Cyberduck.
 
@@ -276,7 +281,7 @@ The hosted CI workflow passed on macOS, Windows and Linux. Release-candidate val
 
 An isolated real macOS Keychain test passed credential save, replacement, reopen and deletion, and verified cleanup of its dummy entries. Safari 27.0.1 on macOS 27.0.1 checks against isolated HTTPS storage passed folder navigation, Tab/Enter filename completion, upload and download with byte comparisons, explicit picker confirmation, and bucket-switch selection clearing. These checks used synthetic files and credentials.
 
-Remaining distribution work includes publisher signing and Mac notarization. Arbitrary storage-provider behavior, additional WAN environments, and recovery of arbitrary damaged OS credential vaults remain outside verified coverage. Real AWS S3 checks on this Mac cover 5 GiB transfers, as described above. Native Windows x64 CI covers backend tests and Chrome/Edge browser regressions with mocked storage. Complete native Windows x64 real-storage desktop workflows remain a separate validation gap. See RELEASE.md for the candidate checklist and supported scope. An unsigned package must be identified as such even after the application reaches a stable version.
+Remaining distribution work includes publisher signing and Mac notarization. Arbitrary storage-provider behavior, additional WAN environments, and recovery of arbitrary damaged OS credential vaults remain outside verified coverage. Real AWS S3 checks on this Mac cover 5 GiB transfers, as described above. See [the release guide](RELEASE.md#candidate-platform-scope) for native Windows coverage and remaining validation gaps. An unsigned package must be identified as such even after the application reaches a stable version.
 
 Regulated federal use remains outside the current release target. This app does not confer FedRAMP authorization or establish workstation, cryptographic-validation, audit, or organizational controls.
 

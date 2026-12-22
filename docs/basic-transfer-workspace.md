@@ -1,6 +1,6 @@
 # Basic S3 transfers in Harbor
 
-This guide describes development builds after v1.1.0. Harbor’s local browser and Windows editions share the file list, command handlers, transfer review and Go transfer engine. Local navigation uses the filesystem on the computer running Harbor. Windows supplies the upload, download and certificate pickers, window controls and placement. Operating system permission requests remain under system control.
+This guide covers [Harbor v1.2.0](https://github.com/johndauphine/harbor/releases/tag/v1.2.0). Harbor’s local browser and Windows editions share the file list, command handlers, transfer review and Go transfer engine. Local navigation uses the filesystem on the computer running Harbor. Windows supplies the upload, download and certificate pickers, window controls and placement. Operating system permission requests remain under system control.
 
 In Windows Desktop the title bar identifies Harbor. Open **Accounts** beside the current connection name to switch. The menu shows the full name, endpoint and region even when the window is narrow. Press **Esc** to return focus to Accounts. The browser keeps its separate Harbor header and connection shortcut.
 
@@ -130,7 +130,7 @@ Bucket-wide download was identified from its menu label and shortcut. Its recurs
 
 ## Regression checks
 
-See [Windows desktop validation](windows-desktop-validation.md) for the current packaged test, architecture coverage and limitations. The earlier checks below used development fixtures.
+See the [v1.2.0 release checks](../RELEASE.md#candidate-platform-scope) for the published archives, native and emulated coverage, and remaining gaps. The [earlier Windows desktop tests](windows-desktop-validation.md) used development ZIPs. The following checks used development fixtures.
 
 On Windows ARM64, Edge and WebView2 each completed the same test through the shared UI and a disposable loopback MinIO instance. A temporary profile and test-only TLS proxy kept the normal HTTPS checks enabled. The test cancelled a chooser, reviewed a folder with two files and an empty directory, uploaded it, right-clicked the folder, saved it to a fresh directory, compared its exact bytes and skipped two replacements. A late upload refresh initially cleared a later selection. The regression now checks clicks both before completion and while the list response is pending. Upload completion clears the old selection and preserves a newer choice.
 
