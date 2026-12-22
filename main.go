@@ -113,6 +113,10 @@ func serveUntilStopped(app *App, server *http.Server, listener net.Listener, sto
 }
 
 func webHandler(a *App, host, token string) http.Handler {
+	return workspaceHandler(a, host, token, nil)
+}
+
+func workspaceHandler(a *App, host, token string, picker *desktopUploadPicker) http.Handler {
 	var chooser uploadChooser
 	files, _ := fs.Sub(assets, "frontend")
 	static := http.FileServer(http.FS(files))
@@ -213,6 +217,10 @@ func webHandler(a *App, host, token string) http.Handler {
 		}
 
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		if picker != nil && r.URL.Path == "/api/desktop-upload-pick" {
+			picker.serve(w, r, a, &chooser)
+			return
+		}
 		var in struct {
 			Profile            Profile
 			Secret             Secret

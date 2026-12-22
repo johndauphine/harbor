@@ -178,7 +178,22 @@ func TestDesktopWindowSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixtureJSON, _ := json.Marshal(map[string]any{"ProfileID": profile.ID, "ConnectionIdentity": profile.Identity, "Path": dir, "Large": large})
-	opts := desktopOptions(app)
+	// Exercise the fallback for files and the native result path for folders.
+	// Neither route should display an unattended OS dialog in this smoke test.
+	folderAttempt := 0
+	opts := desktopOptionsWithPicker(app, func(_ context.Context, directory bool) ([]string, error) {
+		if !directory {
+			return nil, fmt.Errorf("simulate unavailable Windows picker")
+		}
+		folderAttempt++
+		switch folderAttempt {
+		case 1:
+			return []string{filepath.Join(dir, "missing")}, nil
+		case 2:
+			return nil, nil // Cancel
+		}
+		return []string{folder}, nil
+	})
 	webviewProfile := filepath.Join(dir, "harbor-webview")
 	opts.Windows.WebviewUserDataPath = webviewProfile
 	// WebView2 can still be flushing the test profile after Wails returns.
@@ -198,7 +213,7 @@ func TestDesktopWindowSmoke(t *testing.T) {
 		}
 	})
 	base := opts.AssetServer.Handler
-	// Route local navigation to the fixture in the same chooser as the web build.
+	// Route fallback navigation to the fixture in the same chooser as the web build.
 	t.Setenv("USERPROFILE", dir)
 	result := make(chan string, 1)
 	ready := make(chan struct{}, 1)
@@ -298,19 +313,25 @@ func TestDesktopWindowSmoke(t *testing.T) {
   if(menu.hidden||menu.children.length!==2)throw Error('Missing upload choices');
   menu.children[0].click();
   await until(()=>get('local-items').children.length===11,'File chooser did not list files');
+  if(!get('local-help').textContent.includes('Windows picker unavailable'))throw Error('Missing picker fallback notice');
   get('local-items').children[1].children[0].click();
   get('local-items').children[3].children[0].click();
   get('local-add').click();
   await until(()=>get('upload-rows').children.length===2,'Files did not appear for review');
+  get('upload-add-folder').click();
+  await until(()=>document.activeElement===get('upload-error'),'Picker error did not receive focus');
+  const errorBounds=get('upload-error').getBoundingClientRect();
+  if(document.elementFromPoint(errorBounds.left+4,errorBounds.top+4)!==get('upload-error'))throw Error('Picker error is hidden');
+  get('upload-add-folder').click();
+  await until(()=>!uploadCollecting,'Cancelled picker remained busy');
+  if(document.activeElement!==get('upload-add-folder')||get('upload-error').textContent||get('upload-rows').children.length!==2)throw Error('Picker cancellation lost focus or changed the draft');
   get('upload-cancel').click();
   if((await api('transfers')).length!==0)throw Error('Cancel queued uploads');
   get('upload').click();
   menu.children[1].click();
-  for(let i=0;i<100&&document.getElementById('local-current').disabled;i++)await new Promise(resolve=>setTimeout(resolve,50));
-  if(!document.getElementById('local-dialog').open||document.getElementById('local-path').value!==fixture.Path+'\\Downloads')throw Error('Web folder chooser did not open in the fixture');
-  document.getElementById('local-current').click();
-  for(let i=0;i<100&&document.getElementById('local-dialog').open;i++)await new Promise(resolve=>setTimeout(resolve,50));
-  if(document.getElementById('upload-rows').children.length!==11)throw Error('Web picker did not populate files: '+document.getElementById('local-error').textContent);
+  await until(()=>get('upload-rows').children.length===11,'Desktop result did not populate the review');
+  if(get('local-dialog').open||document.activeElement!==get('upload-review'))throw Error('Wrong focus after desktop selection');
+  if((await api('transfers')).length!==0)throw Error('Folder selected without review');
   if(!document.getElementById('upload-form').checkValidity())throw Error('Upload form is invalid after folder selection');
   const uploadButton=document.getElementById('upload-confirm');
   const bounds=uploadButton.getBoundingClientRect();

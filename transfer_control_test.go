@@ -84,7 +84,7 @@ func TestTransferControlStopsQueuedAndRunning(t *testing.T) {
 			handler := webHandler(app, host, "fixture-session")
 			if shell == "desktop" {
 				host = "wails.localhost"
-				handler = desktopHandler(app)
+				handler = desktopHandler(app, nil)
 			}
 			post := func(body, origin string, authenticated bool) *httptest.ResponseRecorder {
 				t.Helper()
