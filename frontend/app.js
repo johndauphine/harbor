@@ -982,10 +982,10 @@ function initNotificationSettings(){
 }
 
 let transferPoll=0;
-async function transfers(onSnapshot){
+async function transfers(fromNotification=false){
  // Notification navigation needs state sampled after the click. An older
  // in-flight poll must not overwrite those rows or steal back the filter.
- if(pollingTransfers&&!onSnapshot)return;
+ if(pollingTransfers&&!fromNotification)return;
  const revision=++transferPoll;
  pollingTransfers=true;
  try{
@@ -1057,7 +1057,7 @@ async function transfers(onSnapshot){
   // The API returns insertion order. Prefer the latest new problem, then
   // the latest new task, without stealing scroll position on ordinary polls.
   const revealTransfers=newProblem||newWork;
-  if(!onSnapshot&&revealTransfers&&$('transfer-panel'))$('transfer-panel').open=true;
+  if(!fromNotification&&revealTransfers&&$('transfer-panel'))$('transfer-panel').open=true;
   // Keep recovery and live work above history, moving existing nodes only when order changes.
   const needsAttention=t=>t.Status==='failed'||t.SaveError||t.CleanupError;
   const isActive=t=>['running','queued','stopping','cancelling'].includes(t.Status);
@@ -1071,8 +1071,7 @@ async function transfers(onSnapshot){
   const stopped=list.filter(t=>t.Status==='stopped').length,cancelled=list.filter(t=>t.Status==='cancelled').length;
   if(summary)summary.textContent=list.length?[active+' active',...(stopped?[stopped+' stopped']:[]),attention+' need attention',...(cancelled?[cancelled+' cancelled']:[]),list.filter(t=>t.Status==='completed').length+' completed'].join(' · '):'No transfers yet';
   if(!list.length)$('transfers').textContent='Upload or download a file to see progress here.';
-  workspaceUI?.updateTasks(list,onSnapshot?null:revealTransfers,focused);
-  onSnapshot?.(list);
+  workspaceUI?.updateTasks(list,fromNotification?null:revealTransfers,focused);
   const changed=list.filter(t=>['completed','failed','cancelled'].includes(t.Status)&&transferStates.get(t.ID)!==t.Status);
   for(const t of list)transferStates.set(t.ID,t.Status);
   let refreshError='';

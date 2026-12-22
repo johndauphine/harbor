@@ -797,6 +797,8 @@ workspaceUI = (() => {
     showTab($('tasks-tab'));
     applyFilter();
   };
+  let pendingActivation=false;
+  $('tasks-tab').addEventListener('blur',()=>{pendingActivation=false});
   if(desktopShell){
     initNotificationSettings();
     window.runtime.EventsOn?.('harbor:show-transfers',focusTransfers);
@@ -812,14 +814,8 @@ workspaceUI = (() => {
     showTab(tab);
     applyFilter();
     tab.focus({preventScroll:true});
-    // Choose the filter just after rendering a fresh task snapshot, before
-    // any listing refresh. A newer interaction always takes precedence.
-    return transfers(snapshot=>{
-      if(!panel.open||activeTab!==tab||document.activeElement!==tab||
-         document.querySelector('dialog[open]'))return;
-      filter=resultsView(snapshot);
-      applyFilter();
-    });
+    pendingActivation=true;
+    return transfers(true);
   }
   const sampleLifetime = 5000;
   let rateExpiry;
@@ -833,6 +829,13 @@ workspaceUI = (() => {
   }
   function updateTasks(list, reveal, previousFocus) {
     latest = list;
+    // Use the first successful snapshot, even if the original click's
+    // refresh failed. Moving focus, switching tabs or opening a review wins.
+    if(pendingActivation){
+      pendingActivation=false;
+      if(panel.open&&activeTab===$('tasks-tab')&&document.activeElement===activeTab&&
+         !document.querySelector('dialog[open]'))filter=resultsView(list);
+    }
     logTransfers(list);
     const now = performance.now();
     let speed = 0;

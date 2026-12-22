@@ -155,6 +155,30 @@ func TestNotificationDeliveryFailureIsLocalToOneBatch(t *testing.T) {
 	}
 }
 
+func TestNotificationCleanupRetainsOldIconAfterNewRegistration(t *testing.T) {
+	p := &notificationPreference{enabled: true}
+	n := &notificationIcon{settings: &desktopNotifications{}, active: p, data: shellIconData{id: 23}}
+	n.settings.current.Store(p)
+	recovered := false
+	n.shell = func(command uintptr, d *shellIconData) bool {
+		return command != iconDelete || d.id != 23 || recovered
+	}
+	n.remove()
+	n.apply(0, p, true, nil)
+	if n.active != p || n.data.id == 23 {
+		t.Fatal("stale icon blocked a new registration")
+	}
+	n.remove()
+	if !n.settings.iconWarning.Load() || len(n.stale) != 1 || !n.stale[23] {
+		t.Fatal("removed the new ID but lost the old one")
+	}
+	recovered = true
+	n.remove()
+	if n.settings.iconWarning.Load() || len(n.stale) > 0 {
+		t.Fatal("old icon was not retired when the shell recovered")
+	}
+}
+
 // TestDesktopWindowSmoke opts into this harness separately. Exercise the
 // real shell registration and callback, without operating Notification
 // Center or changing any Windows setting.

@@ -81,6 +81,7 @@ type notificationIcon struct {
 	// Everything below is owned by the Wails window thread.
 	active *notificationPreference
 	data   shellIconData
+	stale  map[uint32]bool
 }
 
 func (n *notificationIcon) current(p *notificationPreference) bool {
@@ -128,13 +129,26 @@ func (n *notificationIcon) update(b *taskbarButton, reports []batchSummary) {
 }
 
 func (n *notificationIcon) remove() {
-	if n.active != nil || n.settings.iconWarning.Load() && n.data.id != 0 {
+	if n.active != nil {
 		n.active = nil
-		// Invalidate first. Retry a transient shell failure once now and
-		// again on the next preference or lifecycle change.
-		ok := n.shell(iconDelete, &n.data) || n.shell(iconDelete, &n.data)
-		n.settings.iconWarning.Store(!ok)
+		n.retire()
 	}
+	// Keep the ID of each inactive icon until Windows accepts deletion.
+	// The old shell may be gone, so cleanup must not block a fresh icon.
+	for id := range n.stale {
+		d := shellIconData{window: n.data.window, id: id}
+		if n.shell(iconDelete, &d) || n.shell(iconDelete, &d) {
+			delete(n.stale, id)
+		}
+	}
+	n.settings.iconWarning.Store(len(n.stale) > 0)
+}
+
+func (n *notificationIcon) retire() {
+	if n.stale == nil {
+		n.stale = make(map[uint32]bool)
+	}
+	n.stale[n.data.id] = true
 }
 
 func (n *notificationIcon) register(hwnd uintptr) bool {
@@ -152,11 +166,14 @@ func (n *notificationIcon) register(hwnd uintptr) bool {
 	if icon == 0 {
 		return false
 	}
-	var id uint32
-	for id == 0 || id == n.data.id {
-		var raw [2]byte
-		rand.Read(raw[:])
-		id = uint32(raw[0])<<8 | uint32(raw[1])
+	var raw [2]byte
+	rand.Read(raw[:])
+	id := uint32(raw[0])<<8 | uint32(raw[1])
+	for tries := 0; id == 0 || id == n.data.id || n.stale[id]; tries++ {
+		if tries >= 65535 {
+			return false
+		}
+		id = (id + 1) & 0xffff
 	}
 	d := shellIconData{window: hwnd, id: id, callback: uint32(callback), icon: icon, flags: 0x87} // MESSAGE | ICON | TIP | SHOWTIP
 	tip, _ := windows.UTF16FromString("Harbor · Show transfers")
@@ -167,7 +184,7 @@ func (n *notificationIcon) register(hwnd uintptr) bool {
 	d.version = 4 // NOTIFYICON_VERSION_4
 	n.data = d
 	if !n.shell(iconVersion, &d) {
-		n.settings.iconWarning.Store(true)
+		n.retire()
 		n.remove()
 		return false
 	}

@@ -1051,6 +1051,18 @@ async function exerciseTaskUpdates(document, fixture, check) {
  await workspaceUI.focusTransfers();
  oldReply();await beforeClick;await transfers();
  check(!document.getElementById('task-history-label').hidden&&!document.querySelector('.transfer-row').hidden,'A stale running snapshot cannot override a newer completion');
+ fixture.tasks=[{...recent,Status:'running'}];await transfers();
+ fixture.onTransfers=()=>{throw Error('Temporary outage')};
+ await workspaceUI.focusTransfers();
+ check(document.getElementById('message').textContent.includes('Temporary outage'),'Failed click refresh is visible');
+ fixture.onTransfers=null;fixture.tasks=[recent];await transfers();
+ check(!document.getElementById('task-history-label').hidden&&!document.querySelector('.transfer-row').hidden,'A recovered poll reveals a completion after a failed click refresh');
+ fixture.onTransfers=()=>{throw Error('One more outage')};
+ await workspaceUI.focusTransfers();
+ const queued=document.querySelector('#task-filters [data-filter=queued]');
+ queued.focus();queued.click();
+ fixture.onTransfers=null;await transfers();
+ check(queued.getAttribute('aria-pressed')==='true','An explicit filter after an outage supersedes a notification');
  let finishClick;
  fixture.onTransfers=()=>new Promise(resolve=>finishClick=resolve);
  const late=workspaceUI.focusTransfers();
