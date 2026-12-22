@@ -1,10 +1,11 @@
 #Requires -Version 7.3
 # Run from an interactive Windows session. Build only the checked-in revision.
 [CmdletBinding()]
-param([string]$MinioBinary, [switch]$Automate)
+param([string]$MinioBinary, [switch]$Automate, [switch]$PickersOnly)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+if ($PickersOnly -and !$Automate) { throw 'Use -PickersOnly with -Automate for a partial check' }
 $cpu = switch ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
     'X64'   { 'amd64' }
     'Arm64' { 'arm64' }
@@ -76,7 +77,7 @@ See LICENSE and THIRD_PARTY_NOTICES.txt for licensing information.
     # Explorer reports long paths. GitHub's Windows TMP can use an 8.3 alias.
     $start.Environment['TEMP'] = $root
     $start.Environment['TMP'] = $root
-    $start.Environment['HARBOR_ACCEPTANCE_DRIVER'] = if ($Automate) { '1' } else { '0' }
+    $start.Environment['HARBOR_ACCEPTANCE_DRIVER'] = if ($PickersOnly) { 'pickers' } elseif ($Automate) { '1' } else { '0' }
     $start.Environment['HARBOR_MINIO_BINARY'] = $MinioBinary
     $start.Environment['HARBOR_ACCEPTANCE_EXE'] = $exe
     foreach ($key in @($start.Environment.Keys)) {
@@ -93,14 +94,19 @@ See LICENSE and THIRD_PARTY_NOTICES.txt for licensing information.
     $start.ArgumentList.Add('-test.timeout=23m')
     $start.RedirectStandardOutput = $true
     $report = "$root\result.txt"
-    $mode = if ($Automate) { 'automated' } else { 'manual' }
+    $mode = if ($PickersOnly) { 'partial, no Explorer drag' } elseif ($Automate) { 'automated' } else { 'manual' }
     "Revision $revision | windows/$cpu | $mode | ZIP SHA256 $hash" | Tee-Object -FilePath $report
+    $expected = if ($PickersOnly) {
+        "PICKERS_ONLY_VERIFIED windows/$cpu files=4 markers=3 unique_completed_tasks=8 all_SHA256_match=true"
+    } else {
+        "ZIP_VERIFIED windows/$cpu files=7 markers=6 unique_completed_tasks=14 all_SHA256_match=true"
+    }
     $test = [Diagnostics.Process]::Start($start)
     $verified = $false
     while ($null -ne ($line = $test.StandardOutput.ReadLine())) {
         Write-Host $line
-        if ($line -cmatch "ZIP_VERIFIED windows/$cpu files=7 markers=6 unique_completed_tasks=14 all_SHA256_match=true$") {
-            $Matches[0] | Add-Content -LiteralPath $report
+        if ($line.EndsWith($expected, [StringComparison]::Ordinal)) {
+            $expected | Add-Content -LiteralPath $report
             $verified = $true
         }
     }
@@ -109,7 +115,8 @@ See LICENSE and THIRD_PARTY_NOTICES.txt for licensing information.
         'FAIL or incomplete' | Add-Content -LiteralPath $report
         throw "Desktop test incomplete. See $report"
     }
-    Write-Host "Return only $report and your observations about the dialogs, drag and responsiveness."
+    if ($PickersOnly) { Write-Warning "Partial pass only. A full Explorer drag run is still required." }
+    Write-Host "Return only $report and observations about the steps exercised."
 } finally {
     Pop-Location
 }

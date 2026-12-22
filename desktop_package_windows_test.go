@@ -35,6 +35,13 @@ func TestPackagedWindowsRoundTrip(t *testing.T) {
 	if !t.Run("browser-server", func(t *testing.T) { checkPackagedBrowser(t, exe) }) {
 		return
 	}
+	driverMode := os.Getenv("HARBOR_ACCEPTANCE_DRIVER")
+	groups := []string{"Picked", "Dropped"}
+	verified := "ZIP_VERIFIED"
+	if driverMode == "pickers" {
+		groups = groups[:1]
+		verified = "PICKERS_ONLY_VERIFIED"
+	}
 	f := newMinIOResilience(t)
 	work := filepath.Join(f.root, "roundtrip")
 	dest := filepath.Join(work, "Save")
@@ -47,7 +54,7 @@ func TestPackagedWindowsRoundTrip(t *testing.T) {
 	must(os.MkdirAll(dest, 0700))
 	sizes := map[string]int64{}
 	hashes := map[string][32]byte{}
-	for _, group := range []string{"Picked", "Dropped"} {
+	for _, group := range groups {
 		for _, dir := range []string{group + "/", group + "/Nested/", group + "/Empty/"} {
 			must(os.MkdirAll(filepath.Join(work, group, dir), 0700))
 			sizes[dir] = 0
@@ -102,7 +109,7 @@ func TestPackagedWindowsRoundTrip(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "--db", app.configFile)
 	cmd.Env = append(os.Environ(), "WEBVIEW2_USER_DATA_FOLDER="+filepath.Join(f.root, "WebView"))
-	if os.Getenv("HARBOR_ACCEPTANCE_DRIVER") == "1" {
+	if driverMode == "1" || driverMode == "pickers" {
 		must(cmd.Start())
 		driver := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-File", "scripts/windows-picker-driver.ps1", strconv.Itoa(cmd.Process.Pid), work, f.bucket)
 		driver.Stdout, driver.Stderr = os.Stdout, os.Stderr
@@ -191,7 +198,7 @@ func TestPackagedWindowsRoundTrip(t *testing.T) {
 	if len(jobs) != 2*len(hashes) {
 		t.Fatalf("expected one upload and download per file, found %d jobs", len(jobs))
 	}
-	t.Logf("ZIP_VERIFIED windows/%s files=%d markers=%d unique_completed_tasks=%d all_SHA256_match=true", runtime.GOARCH, len(hashes), len(sizes)-len(hashes), len(jobs))
+	t.Logf("%s windows/%s files=%d markers=%d unique_completed_tasks=%d all_SHA256_match=true", verified, runtime.GOARCH, len(hashes), len(sizes)-len(hashes), len(jobs))
 }
 
 // Check the actual desktop executable's browser mode using a fresh database.

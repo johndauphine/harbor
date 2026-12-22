@@ -183,7 +183,7 @@ function Invoke-FixtureDrag($view){
   [void][FixtureDrag]::SetThreadDpiAwarenessContext($prev) }
 }
 
-function Wait-CompletedTasks([int]$count) {
+function Wait-CompletedTasks([int]$count,[switch]$Final) {
     # Dialog closure may precede the first poll showing the new tasks.
     [void](Wait-Harbor 'idle task filters' {
         if (Find-TestName 'Failed ([1-9]*)') { throw 'A task failed' }
@@ -200,7 +200,7 @@ function Wait-CompletedTasks([int]$count) {
         $win.FindAll($scope,$completed).Count -eq $count -and (Find-TestName 'All (0)')
     } 150)
     Write-Host "Verified $count completed tasks"
-    if ($count -lt 14) { Invoke-HarborButton (Find-TestName 'All (0)') }
+    if (!$Final) { Invoke-HarborButton (Find-TestName 'All (0)') }
 }
 
 function Confirm-Review([string]$group,[int]$entries,[int]$total) {
@@ -237,7 +237,6 @@ Set-TestDialog "$Folder\Picked\Picked"
 Confirm-Review 'Picked' 5 4
 
 $shell = New-Object -ComObject Shell.Application
-$source = Join-Path $Folder 'Dropped'
 function Close-FixtureView($current, [string]$path) {
     $handle = $current.HWND
     $views = @($shell.Windows() | Where-Object { $_.HWND -eq $handle })
@@ -246,20 +245,27 @@ function Close-FixtureView($current, [string]$path) {
     }
 }
 $prior = @($shell.Windows() | ForEach-Object { $_.HWND })
-Write-Host 'Opening synthetic Dropped folder in Explorer'
-$shell.Explore($source)
-$view = Wait-Harbor 'fixture Explorer window' {
-    foreach ($candidate in @($shell.Windows())) {
-        if ($candidate.Document.Folder.Self.Path -ieq $source -and $prior -notcontains $candidate.HWND) {
-            return $candidate
+if ($env:HARBOR_ACCEPTANCE_DRIVER -eq "pickers") {
+    Write-Host "Picker-only run. The separate Explorer drag remains untested."
+    $expectedTasks = 8
+} else {
+    $expectedTasks = 14
+    $source = Join-Path $Folder 'Dropped'
+    Write-Host 'Opening synthetic Dropped folder in Explorer'
+    $shell.Explore($source)
+    $view = Wait-Harbor 'fixture Explorer window' {
+        foreach ($candidate in @($shell.Windows())) {
+            if ($candidate.Document.Folder.Self.Path -ieq $source -and $prior -notcontains $candidate.HWND) {
+                return $candidate
+            }
         }
     }
-}
-try {
-    Invoke-FixtureDrag $view
-    Confirm-Review 'Dropped' 4 7
-} finally {
-    Close-FixtureView $view $source
+    try {
+        Invoke-FixtureDrag $view
+        Confirm-Review 'Dropped' 4 7
+    } finally {
+        Close-FixtureView $view $source
+    }
 }
 Open-HarborCommand 'Buckets' 'download-bucket'
 Set-TestDialog "$Folder\Save"
@@ -268,7 +274,7 @@ $chosen = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pat
 if ($chosen -ine "$Folder\Save") { throw 'Unexpected download location' }
 Invoke-HarborButton (Find-TestControl 'save-confirm')
 [void](Wait-Harbor 'downloads submitted' { !(Find-TestControl 'save-dialog') } 60)
-Wait-CompletedTasks 14
+Wait-CompletedTasks $expectedTasks -Final
 $show = Wait-Harbor 'saved Unicode item' { Find-TestName 'Show in Explorer*Picked*Nested*#2.txt' }
 Invoke-HarborButton $show
 $expected = Get-ChildItem -LiteralPath "$Folder\Save\Picked\Nested" -Filter '*.txt'
