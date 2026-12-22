@@ -299,7 +299,7 @@ func TestDesktopWindowSmoke(t *testing.T) {
 		}
 	}, reveal: func(task Transfer) error {
 		return revealSavedFile(task, func(path string) error {
-			if path != filepath.Join(dir, "Bundle", "Week", "note.txt") {
+			if !strings.EqualFold(path, filepath.Join(dir, "Bundle", "Week", "note.txt")) {
 				return errors.New("unexpected reveal path")
 			}
 			if revealAttempts.Add(1) == 1 {

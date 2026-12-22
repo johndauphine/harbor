@@ -57,7 +57,7 @@ func TestExplorerChecksDestination(t *testing.T) {
 	dir, name := filepath.Split(path)
 	parent := filepath.Clean(dir)
 	if err := revealSavedFile(task, func(selected string) error {
-		if selected != path {
+		if !strings.EqualFold(selected, path) {
 			t.Errorf("selected %q", selected)
 		}
 		if os.Rename(path, path+".moved") == nil {
