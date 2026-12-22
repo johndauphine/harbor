@@ -39,6 +39,54 @@ jobs:
           Write-Host "OS $arch, session $session, interactive $interactive, Explorer shell $($shell -ne 0), monitors $([DesktopProbe]::GetSystemMetrics(80))"
           if ($arch -ne 'Arm64') { throw 'Expected a native ARM64 runner' }
           if (!$interactive -or $shell -eq 0) { throw 'Interactive Windows and Explorer are required' }
+      - name: Check pointer access in an isolated test window
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+          using System;
+          using System.Drawing;
+          using System.Runtime.InteropServices;
+          public static class FixtureProbe {
+              [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point pos);
+              [DllImport("user32.dll")] public static extern IntPtr WindowFromPhysicalPoint(Point pos);
+              [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+              [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+              [DllImport("user32.dll", SetLastError=true)] public static extern bool SetCursorPos(int x, int y);
+              [DllImport("user32.dll", SetLastError=true)] public static extern bool GetCursorPos(out Point pos);
+              [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr v);
+          }
+          '@
+          $old = [FixtureProbe]::SetThreadDpiAwarenessContext([intptr](-4))
+          $form = New-Object Windows.Forms.Form
+          try {
+              $form.StartPosition = 'CenterScreen'
+              $form.TopMost = $true
+              $form.Text = 'Harbor pointer check'
+              $form.Show()
+              $form.Activate()
+              for ($i=0; $i -lt 20; $i++) {
+                  [Windows.Forms.Application]::DoEvents()
+                  Start-Sleep -Milliseconds 50
+              }
+              $pt = $form.PointToScreen([Drawing.Point]::new(80,80))
+              $at = [FixtureProbe]::WindowFromPoint($pt)
+              $physical = [FixtureProbe]::WindowFromPhysicalPoint($pt)
+              $active = [FixtureProbe]::GetForegroundWindow() -eq $form.Handle
+              $hit = [FixtureProbe]::GetAncestor($at,2) -eq $form.Handle
+              $direct = $at -eq $form.Handle
+              Write-Host "Fixture window visible $($form.Visible) foreground $active pointer hit $hit direct $direct physical $($physical -eq $form.Handle) no hit $($at -eq 0)"
+              $moved = [FixtureProbe]::SetCursorPos($pt.X,$pt.Y)
+              $position = [Drawing.Point]::Empty
+              $ok = [FixtureProbe]::GetCursorPos([ref]$position)
+              Write-Host "Pointer move $moved read $ok matched $($position -eq $pt)"
+              if (!$hit -or !$ok -or !$moved -or $position -ne $pt) {
+                  throw 'The hosted desktop cannot target the pointer test window'
+              }
+          } finally {
+              $form.Dispose()
+              [void][FixtureProbe]::SetThreadDpiAwarenessContext($old)
+          }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
