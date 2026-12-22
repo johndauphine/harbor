@@ -139,13 +139,52 @@ async function browse(append=false,options={}){
   if(!previousContext&&target.Prefix)workspaceUI?.revealLocation();
  }
  return true;
-}function closeConnection(){connectionGeneration++;connectionPending=null;$('connection-save').disabled=false;$('connection').close()}
-$('add').onclick=()=>editConnection();$('close').onclick=closeConnection;$('connection').oncancel=()=>{connectionGeneration++;connectionPending=null;$('connection-save').disabled=false};$('form').onsubmit=async e=>{
- e.preventDefault();if(connectionPending===connectionGeneration)return;
+}
+let caRequest=null;
+function updateConnectionControls(){
+ const busy=connectionPending!==null||caRequest!==null;
+ $('ca-browse').disabled=$('connection-save').disabled=busy;
+}
+function resetConnectionDraft(){
+ connectionGeneration++;connectionPending=null;caRequest=null;
+ $('ca-error').textContent='';updateConnectionControls();
+}
+function closeConnection(){resetConnectionDraft();$('connection').close()}
+$('connection-CAFile').oninput=()=>{
+ if(caRequest)caRequest.edited=true;
+ $('ca-error').textContent='';
+};
+$('ca-browse').onclick=async()=>{
+ if(!desktopShell||caRequest||connectionPending!==null||!$('connection').open)return;
+ const field=$('connection-CAFile'),before=field.value;
+ const request=caRequest={edited:false};
+ const current=()=>caRequest===request&&$('connection').open;
+ const unchanged=()=>current()&&!request.edited&&field.value===before;
+ $('ca-error').textContent='';updateConnectionControls();
+ let focus;
+ try{
+  const result=await api('desktop-ca-pick');
+  if(!unchanged())return;
+  if(result.Path)field.value=result.Path;
+  focus=result.Path?'connection-CAFile':'ca-browse';
+ }catch(error){
+  if(unchanged()){
+   $('ca-error').textContent=error.message;
+   focus='ca-error';
+  }
+ }finally{
+  if(caRequest===request){
+   caRequest=null;updateConnectionControls();
+   if(focus)$(focus).focus?.();
+  }
+ }
+};
+$('add').onclick=()=>editConnection();$('close').onclick=closeConnection;$('connection').oncancel=resetConnectionDraft;$('form').onsubmit=async e=>{
+ e.preventDefault();if(caRequest||connectionPending===connectionGeneration)return;
  const generation=connectionGeneration,isCurrent=()=>generation===connectionGeneration;
  let navigationConnection=connectionRequest,navigationBrowse=browseRequest,navigationBuckets=bucketRequest;
  const isNavigationCurrent=()=>isCurrent()&&navigationConnection===connectionRequest&&navigationBrowse===browseRequest&&navigationBuckets===bucketRequest;
- connectionPending=generation;$('connection-save').disabled=true;$('connection-error').textContent='';let committed=false,warning='';
+ connectionPending=generation;updateConnectionControls();$('connection-error').textContent='';let committed=false,warning='';
  try{
  const f=new FormData(e.target);
  const result=await api('save',{Profile:{ID:editingConnection,Name:f.get('Name'),Endpoint:f.get('Endpoint'),Region:f.get('Region'),PathStyle:f.has('PathStyle'),CAFile:f.get('CAFile')},Secret:{AccessKey:credentialValue('AccessKey'),SecretKey:credentialValue('SecretKey'),SessionToken:credentialValue('SessionToken')}});
@@ -161,7 +200,7 @@ $('add').onclick=()=>editConnection();$('close').onclick=closeConnection;$('conn
  }catch(e){navigationError='; bucket listing failed: '+e.message}}if(!isNavigationCurrent())return;
  message((result?.Warning||'Connection saved securely')+navigationError);
  }catch(e){if(isCurrent()){if(committed){if(isNavigationCurrent())message((warning||'Connection saved securely')+'; refresh failed: '+e.message)}else $('connection-error').textContent=e.message}}
- finally{if(isCurrent()){connectionPending=null;$('connection-save').disabled=false}if(committed&&warning&&!isNavigationCurrent())message(warning)}
+ finally{if(isCurrent()){connectionPending=null;updateConnectionControls()}if(committed&&warning&&!isNavigationCurrent())message(warning)}
 };$('refresh').onclick=action(()=>browse(false,{resetSelection:true}));$('go').onclick=action(openTypedPath);$('up').onclick=action(goUp);$('test').onclick=action(async()=>{if(!profile)throw Error('Choose a connection first');message(await api('test',{ProfileID:profile}))});$('more').onclick=action(()=>browse(true));action(profiles)();
 
 let uploading=false,uploadTarget=null,uploadItems=[],uploadStop=false,uploadCollecting=false,uploadGeneration=0;
@@ -1349,7 +1388,7 @@ function credentialFields(){
  $('credential-help').textContent=editingConnection?'Saved keys are masked. Select a field and type to replace it; untouched or blank key fields keep the saved key. Include a session token if the replacement credentials require one.':'Credentials are stored in your operating system’s secure vault.';
 }
 function editConnection(p=null){
- connectionGeneration++;connectionPending=null;$('connection-save').disabled=false;
+ resetConnectionDraft();$('ca-browse').hidden=!desktopShell;
  editingConnection=p?.ID||'';$('connection-title').textContent=p?'Edit connection':'New connection';$('connection-error').textContent='';
  for(const name of ['Name','Endpoint','Region','CAFile'])$('connection-'+name).value=p?.[name]||(name==='Region'?'us-east-1':'');
  $('connection-PathStyle').checked=!!p?.PathStyle;

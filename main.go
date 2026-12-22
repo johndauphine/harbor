@@ -219,6 +219,9 @@ func workspaceHandler(a *App, host, token string, picker *desktopDialogs) http.H
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		if picker != nil {
 			switch r.URL.Path {
+			case "/api/desktop-ca-pick":
+				picker.serveCertificate(w, r)
+				return
 			case "/api/desktop-upload-pick":
 				picker.serveUpload(w, r, a, &chooser)
 				return

@@ -172,7 +172,7 @@ func (a *App) observeUsefulTransfer(ctx context.Context, bytes int64, started ti
 func tuningScope(p Profile) string {
 	raw, _ := json.Marshal([]any{p.ID, credentialID(p), p.Endpoint, p.Region, p.PathStyle, p.CAFile})
 	if p.CAFile != "" {
-		pem, err := os.ReadFile(p.CAFile)
+		pem, err := readCAFile(p.CAFile)
 		if err == nil {
 			trust := sha256.Sum256(pem)
 			raw = append(raw, trust[:]...)

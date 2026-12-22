@@ -244,6 +244,7 @@ func TestDesktopWindowSmoke(t *testing.T) {
 	// Exercise the fallback for files and the native result path for folders.
 	// Neither route should display an unattended OS dialog in this smoke test.
 	folderAttempt := 0
+	caAttempts := 0
 	var singleSaveAttempts int
 	opts := desktopOptionsWithPickers(app, windowsPickers{upload: func(_ context.Context, directory bool) ([]string, error) {
 		if !directory {
@@ -257,6 +258,16 @@ func TestDesktopWindowSmoke(t *testing.T) {
 			return nil, nil // Cancel
 		}
 		return []string{folder}, nil
+	}, certificate: func(context.Context) (string, error) {
+		caAttempts++
+		switch caAttempts {
+		case 1:
+			return ca, nil
+		case 2:
+			return "", nil
+		default:
+			return "", errors.New("unavailable")
+		}
 	}, save: func(_ context.Context, suggested string) (string, error) {
 		if suggested != "" {
 			singleSaveAttempts++
@@ -381,6 +392,20 @@ func TestDesktopWindowSmoke(t *testing.T) {
    }
    throw Error(problem+' '+get('message').textContent);
   };
+  get('add').click();
+  const picker=get('ca-browse'),field=get('connection-CAFile');
+  if(picker.hidden||picker.type!=='button'||!picker.getAttribute('aria-label'))throw Error('Missing CA Browse button');
+  picker.click();
+  await until(()=>!picker.disabled,'CA picker did not return');
+  if(field.value!==profiles[0].CAFile||document.activeElement!==field||!get('connection').open)throw Error('Missing CA or unexpected submit');
+  field.value='manual.pem';field.dispatchEvent(new Event('input'));
+  picker.click();
+  await until(()=>!picker.disabled,'CA cancel did not return');
+  if(field.value!=='manual.pem'||document.activeElement!==picker||get('ca-error').textContent)throw Error('CA cancel did not preserve path and focus');
+  picker.click();
+  await until(()=>!picker.disabled,'CA error did not return');
+  if(field.value!=='manual.pem'||document.activeElement!==get('ca-error')||!get('ca-error').textContent.includes('manually'))throw Error('No manual CA fallback');
+  get('close').click();
   document.getElementById('upload').click();
   const menu=document.getElementById('action-menu');
   if(menu.hidden||menu.children.length!==2)throw Error('Missing upload choices');

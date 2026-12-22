@@ -722,9 +722,11 @@ dialog::backdrop {
   margin-top:12px;
 }
 
-#connection-error,#save-error,#upload-error {
+#connection-error,#ca-error,#save-error,#upload-error {
   color:var(--danger);
 }
+#ca-error:empty {display:none;}
+#connection .picker-path label {min-width:0;}
 
 #save-dialog {
   width:620px;
